@@ -1,0 +1,16 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f7f4">
+  <title>CrushChat — your people, closer</title>
+  <link rel="stylesheet" href="{% static 'chat/app.css' %}">
+  <script defer src="{% static 'chat/build/app.js' %}"></script>
+</head>
+<body>
+  <form hidden>{% csrf_token %}</form>
+  <div id="root" data-current-user="{{ request.user.username }}" data-current-name="{{ request.user.get_full_name|default:request.user.username }}"></div>
+</body>
+</html>

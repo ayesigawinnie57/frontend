@@ -1,0 +1,961 @@
+import json
+import uuid
+import zlib
+import zipfile
+from xml.etree import ElementTree
+
+from django.contrib.auth import login
+from django.contrib.auth import logout
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth import get_user_model, update_session_auth_hash
+from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
+from django.contrib.auth.views import LoginView
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from django.db import transaction
+from django.db.models import Count, Q
+from django.http import FileResponse, JsonResponse
+from django.middleware.csrf import get_token
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.http import require_GET, require_POST
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
+
+from .models import (
+    Conversation,
+    ConversationRead,
+    LockedMessage,
+    Message,
+    MessageHiddenForUser,
+    MessageViewedBy,
+    Reaction,
+    UserPreferences,
+)
+
+
+MAX_UPLOAD_SIZE = 25 * 1024 * 1024
+ALLOWED_REACTIONS = {"❤️", "👍", "😂", "😮", "✨"}
+VIEW_ONCE_MEDIA_TYPES = {
+    "image/avif",
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "video/mp4",
+    "video/ogg",
+    "video/webm",
+}
+INLINE_DOCUMENT_TYPES = {"application/pdf", "text/plain"}
+DOCX_CONTENT_TYPE = (
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+)
+MAX_DOCX_XML_SIZE = 2 * 1024 * 1024
+DOCX_PREVIEW_LENGTH = 400
+
+
+def _attachment_preview_text(text):
+    text = " ".join(text.split())
+    if len(text) > DOCX_PREVIEW_LENGTH:
+        excerpt = text[:DOCX_PREVIEW_LENGTH - 1]
+        text = f"{excerpt.rsplit(' ', 1)[0] if ' ' in excerpt else excerpt}…"
+    return text
+
+
+def _docx_preview(upload):
+    try:
+        upload.seek(0)
+        with zipfile.ZipFile(upload) as document:
+            info = document.getinfo("word/document.xml")
+            if info.file_size > MAX_DOCX_XML_SIZE:
+                return ""
+            with document.open(info) as content:
+                xml = content.read(MAX_DOCX_XML_SIZE + 1)
+            if len(xml) > MAX_DOCX_XML_SIZE:
+                return ""
+        root = ElementTree.fromstring(xml)
+    except (
+        ElementTree.ParseError,
+        KeyError,
+        NotImplementedError,
+        OSError,
+        ValueError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ):
+        return ""
+    finally:
+        upload.seek(0)
+
+    namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    paragraphs = (
+        "".join(node.text or "" for node in paragraph.iter(f"{namespace}t")).strip()
+        for paragraph in root.iter(f"{namespace}p")
+    )
+    return _attachment_preview_text(" ".join(paragraph for paragraph in paragraphs if paragraph))
+
+
+def _pdf_preview(upload):
+    try:
+        upload.seek(0)
+        reader = PdfReader(upload, strict=False)
+        if reader.is_encrypted:
+            return ""
+        page_text = []
+        for page_number in range(min(len(reader.pages), 2)):
+            text = reader.pages[page_number].extract_text()
+            if text:
+                page_text.append(text)
+        return _attachment_preview_text(" ".join(page_text))
+    except (EOFError, NotImplementedError, OSError, PdfReadError, ValueError, zlib.error):
+        return ""
+    finally:
+        upload.seek(0)
+
+
+def home(request):
+    if not request.user.is_authenticated:
+        return redirect("login")
+    return render(request, "chat.html")
+
+
+class ReactivatingLoginView(LoginView):
+    def form_valid(self, form):
+        user = form.get_user()
+        UserPreferences.objects.filter(user=user, is_closed=True).update(is_closed=False)
+        return super().form_valid(form)
+
+
+def signup(request):
+    if request.user.is_authenticated:
+        return redirect("home")
+    form = UserCreationForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        user = form.save()
+        UserPreferences.objects.create(user=user, display_name=user.username)
+        login(request, user)
+        return redirect("home")
+    return render(request, "auth.html", {"form": form, "is_signup": True})
+
+
+def _json_body(request):
+    try:
+        data = json.loads(request.body or "{}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _error(message, status=400):
+    return JsonResponse({"error": message}, status=status)
+
+
+def _preferences(user):
+    preferences, _ = UserPreferences.objects.get_or_create(
+        user=user,
+        defaults={"display_name": user.get_full_name() or user.username},
+    )
+    return preferences
+
+
+def _user_payload(user):
+    preferences = _preferences(user)
+    name = preferences.display_name.strip() or user.get_full_name() or user.username
+    return {
+        "id": user.id,
+        "username": user.username,
+        "name": name,
+        "email": user.email,
+        "initials": "".join(part[0] for part in name.split()[:2]).upper(),
+        "avatar_url": preferences.avatar.url if preferences.avatar else "",
+        "is_discoverable": preferences.is_discoverable,
+        "read_receipts": preferences.read_receipts,
+    }
+
+
+@require_GET
+def session(request):
+    user = request.user
+    if user.is_authenticated and _preferences(user).is_closed:
+        logout(request)
+        user = request.user
+    response = JsonResponse(
+        {
+            "user": _user_payload(user) if user.is_authenticated else None,
+            "csrf_token": get_token(request),
+            "locked": bool(request.session.get("app_locked")),
+        }
+    )
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+def _message_payload(message, current_user_id):
+    reply = message.reply_to
+    deleted_for_everyone = message.is_deleted_for_everyone
+    is_locked = LockedMessage.objects.filter(
+        message=message, user_id=current_user_id
+    ).exists()
+    reveal_locked = getattr(message, "reveal_locked", False)
+    hidden = is_locked and not reveal_locked
+    view_once_opened = (
+        message.is_view_once
+        and message.sender_id != current_user_id
+        and MessageViewedBy.objects.filter(
+            message=message, user_id=current_user_id
+        ).exists()
+    )
+    seen_by = 0
+    if message.sender_id == current_user_id:
+        seen_by = ConversationRead.objects.filter(
+            conversation=message.conversation,
+            last_read_at__gte=message.created_at,
+            user__preferences__read_receipts=True,
+        ).exclude(user_id=current_user_id).count()
+    reaction_groups = {}
+    for reaction in message.reactions.all():
+        group = reaction_groups.setdefault(
+            reaction.emoji, {"emoji": reaction.emoji, "count": 0, "user_ids": []}
+        )
+        group["count"] += 1
+        group["user_ids"].append(reaction.user_id)
+    reply_deleted = reply and reply.is_deleted_for_everyone
+    reply_hidden = reply and (
+        MessageHiddenForUser.objects.filter(
+            message=reply, user_id=current_user_id
+        ).exists()
+        or LockedMessage.objects.filter(message=reply, user_id=current_user_id).exists()
+    )
+    return {
+        "id": message.id,
+        "sender": _user_payload(message.sender),
+        "created_at": message.created_at.isoformat(),
+        "mine": message.sender_id == current_user_id,
+        "locked": is_locked,
+        "seen_by": seen_by,
+        "text": "" if hidden or deleted_for_everyone else message.text,
+        "attachment": (
+            reverse("api-attachment", args=[message.id])
+            if message.attachment and not hidden and not deleted_for_everyone and not message.is_view_once
+            else None
+        ),
+        "attachment_name": message.attachment_name or (
+            message.attachment.name.rsplit("/", 1)[-1] if message.attachment else None
+        ) if not hidden and not deleted_for_everyone and not message.is_view_once else None,
+        "attachment_content_type": (
+            message.attachment_content_type
+            if message.attachment
+            and not hidden
+            and not deleted_for_everyone
+            and not message.is_view_once
+            else None
+        ),
+        "attachment_preview": (
+            message.attachment_preview
+            if message.attachment
+            and not hidden
+            and not deleted_for_everyone
+            and not message.is_view_once
+            else ""
+        ),
+        "is_voice_note": message.is_voice_note and not hidden and not deleted_for_everyone,
+        "view_once": message.is_view_once and not deleted_for_everyone,
+        "view_once_available": (
+            message.is_view_once
+            and not deleted_for_everyone
+            and message.sender_id != current_user_id
+            and not view_once_opened
+        ),
+        "view_once_opened": view_once_opened,
+        "view_once_media_type": (
+            "video"
+            if message.attachment_content_type.startswith("video/")
+            else "image"
+        ) if message.is_view_once and not deleted_for_everyone else None,
+        "is_deleted_for_everyone": deleted_for_everyone,
+        "reply": (
+            {
+                "id": reply.id,
+                "sender": _user_payload(reply.sender)["name"],
+                "view_once": reply.is_view_once,
+                "text": (
+                    "Message deleted" if reply_deleted
+                    else "Message unavailable" if reply_hidden
+                    else reply.text
+                ),
+            }
+            if reply
+            else None
+        ),
+        "reactions": [
+            {
+                "emoji": reaction["emoji"],
+                "count": reaction["count"],
+                "mine": current_user_id in reaction["user_ids"],
+            }
+            for reaction in reaction_groups.values()
+        ],
+    }
+
+
+def _conversation_payload(conversation, user):
+    members = list(conversation.members.exclude(id=user.id))
+    if conversation.is_group:
+        title = conversation.name
+        initials = "".join(word[0] for word in title.split()[:2]).upper() or "GC"
+        subtitle = f"{conversation.members.count()} members"
+    else:
+        person = members[0] if members else user
+        person_payload = _user_payload(person)
+        title = person_payload["name"]
+        initials = person_payload["initials"]
+        subtitle = "Direct message"
+    visible_messages = conversation.messages.exclude(hidden_for_users__user=user)
+    last_message = visible_messages.order_by("-created_at").first()
+    read_state = ConversationRead.objects.filter(
+        conversation=conversation, user=user
+    ).first()
+    unread_messages = visible_messages.exclude(sender=user)
+    if read_state:
+        unread_messages = unread_messages.filter(created_at__gt=read_state.last_read_at)
+    last_is_locked = last_message and LockedMessage.objects.filter(
+        message=last_message, user=user
+    ).exists()
+    return {
+        "id": conversation.id,
+        "title": title,
+        "initials": initials,
+        "is_group": conversation.is_group,
+        "subtitle": subtitle,
+        "members": [_user_payload(member) for member in members],
+        "unread_count": unread_messages.count(),
+        "last_message": (
+            {
+                "text": (
+                    "Message deleted"
+                    if last_message.is_deleted_for_everyone
+                    else "Locked message"
+                    if last_is_locked
+                    else last_message.text
+                    or ("View-once media" if last_message.is_view_once else "Voice note" if last_message.is_voice_note else "Attachment")
+                ),
+                "created_at": last_message.created_at.isoformat(),
+                "sender": last_message.sender.username,
+            }
+            if last_message
+            else None
+        ),
+    }
+
+
+@login_required
+@require_GET
+def users(request):
+    people = get_user_model().objects.exclude(id=request.user.id).filter(
+        is_active=True,
+        preferences__is_discoverable=True,
+        preferences__is_closed=False,
+    ).order_by("username")
+    return JsonResponse({"users": [_user_payload(person) for person in people]})
+
+
+@login_required
+@require_GET
+def conversations(request):
+    items = Conversation.objects.filter(members=request.user).distinct()
+    return JsonResponse(
+        {"conversations": [_conversation_payload(item, request.user) for item in items]}
+    )
+
+
+@login_required
+@require_POST
+def create_direct(request):
+    data = _json_body(request)
+    if data is None or not isinstance(data.get("username"), str):
+        return _error("Enter a valid username.")
+    from django.contrib.auth import get_user_model
+
+    person = get_user_model().objects.filter(
+        username=data["username"].strip(), is_active=True
+    ).first()
+    if not person:
+        return _error("That user could not be found.", 404)
+    if person == request.user:
+        return _error("Choose someone else to start a conversation.")
+    conversation = (
+        Conversation.objects.filter(is_group=False)
+        .annotate(member_count=Count("members", distinct=True))
+        .filter(member_count=2, members=request.user)
+        .filter(members=person)
+        .distinct()
+        .first()
+    )
+    person_preferences = _preferences(person)
+    if conversation is None and (
+        person_preferences.is_closed or not person_preferences.is_discoverable
+    ):
+        return _error("That user is not accepting new conversations.", 404)
+    if conversation is None:
+        conversation = Conversation.objects.create()
+        conversation.members.add(request.user, person)
+    return JsonResponse({"conversation": _conversation_payload(conversation, request.user)})
+
+
+@login_required
+@require_POST
+def create_group(request):
+    data = _json_body(request)
+    if data is None:
+        return _error("Send valid group details.")
+    name = data.get("name", "")
+    if not isinstance(name, str):
+        return _error("Group names must be between 1 and 100 characters.")
+    name = name.strip()
+    usernames = data.get("usernames", [])
+    if not name or len(name) > 100:
+        return _error("Group names must be between 1 and 100 characters.")
+    if (
+        not isinstance(usernames, list)
+        or not usernames
+        or not all(isinstance(username, str) and username.strip() for username in usernames)
+    ):
+        return _error("Add at least one other person to the group.")
+    from django.contrib.auth import get_user_model
+
+    usernames = list(dict.fromkeys(username.strip() for username in usernames))
+    people = list(
+        get_user_model().objects.filter(
+            username__in=usernames,
+            is_active=True,
+        ).exclude(id=request.user.id)
+    )
+    eligible_people = []
+    for person in people:
+        preferences = _preferences(person)
+        if preferences.is_discoverable and not preferences.is_closed:
+            eligible_people.append(person)
+    people = eligible_people
+    if len(people) != len(usernames):
+        return _error("One or more members could not be found.")
+    conversation = Conversation.objects.create(name=name, is_group=True)
+    conversation.members.add(request.user, *people)
+    return JsonResponse({"conversation": _conversation_payload(conversation, request.user)}, status=201)
+
+
+@login_required
+@require_GET
+def messages(request, conversation_id):
+    conversation = get_object_or_404(Conversation, id=conversation_id, members=request.user)
+    ConversationRead.objects.update_or_create(
+        conversation=conversation,
+        user=request.user,
+        defaults={"last_read_at": timezone.now()},
+    )
+    messages_qs = (
+        conversation.messages.select_related("sender", "reply_to", "reply_to__sender")
+        .prefetch_related("reactions")
+        .exclude(hidden_for_users__user=request.user)
+        .order_by("created_at")
+    )
+    payload = []
+    for message in messages_qs:
+        reaction_groups = {}
+        for reaction in message.reactions.all():
+            group = reaction_groups.setdefault(
+                reaction.emoji, {"emoji": reaction.emoji, "count": 0, "user_ids": []}
+            )
+            group["count"] += 1
+            group["user_ids"].append(reaction.user_id)
+        message.reactions_payload = list(reaction_groups.values())
+        payload.append(_message_payload(message, request.user.id))
+    return JsonResponse({"messages": payload})
+
+
+@login_required
+@require_POST
+def send_message(request, conversation_id):
+    conversation = get_object_or_404(Conversation, id=conversation_id, members=request.user)
+    text = request.POST.get("text", "").strip()
+    upload = request.FILES.get("file")
+    voice = request.POST.get("is_voice_note") == "true"
+    view_once = request.POST.get("is_view_once") == "true"
+    if upload and upload.size > MAX_UPLOAD_SIZE:
+        return _error("Files must be 25 MB or smaller.")
+    if not text and not upload:
+        return _error("Add a message or attach a file.")
+    if view_once and (not upload or voice or upload.content_type not in VIEW_ONCE_MEDIA_TYPES):
+        return _error("View once is only available for supported photo and video attachments.")
+    attachment_preview = ""
+    if upload and upload.content_type == "application/pdf":
+        attachment_preview = _pdf_preview(upload)
+    elif upload and (
+        upload.content_type == DOCX_CONTENT_TYPE
+        or upload.name.lower().endswith(".docx")
+    ):
+        attachment_preview = _docx_preview(upload)
+    reply_to_id = request.POST.get("reply_to")
+    reply_to = None
+    if reply_to_id:
+        reply_to = get_object_or_404(Message, id=reply_to_id, conversation=conversation)
+        if reply_to.is_deleted_for_everyone or MessageHiddenForUser.objects.filter(
+            message=reply_to, user=request.user
+        ).exists():
+            return _error("That message is no longer available to reply to.", 404)
+    message = Message.objects.create(
+        conversation=conversation,
+        sender=request.user,
+        text=text,
+        reply_to=reply_to,
+        attachment=upload,
+        attachment_name=upload.name if upload else "",
+        attachment_content_type=(upload.content_type or "") if upload else "",
+        attachment_preview=attachment_preview,
+        is_voice_note=voice,
+        is_view_once=view_once,
+    )
+    conversation.save(update_fields=["updated_at"])
+    message.reactions_payload = []
+    return JsonResponse({"message": _message_payload(message, request.user.id)}, status=201)
+
+
+@login_required
+@require_POST
+def react(request, message_id):
+    message = get_object_or_404(
+        Message.objects.filter(conversation__members=request.user).distinct(), id=message_id
+    )
+    if MessageHiddenForUser.objects.filter(message=message, user=request.user).exists():
+        return _error("This message is no longer available.", 404)
+    data = _json_body(request)
+    emoji = data.get("emoji") if data else None
+    if message.is_deleted_for_everyone:
+        return _error("This message has been deleted.", 410)
+    if emoji not in ALLOWED_REACTIONS:
+        return _error("Choose a supported reaction.")
+    reaction, created = Reaction.objects.get_or_create(
+        message=message, user=request.user, emoji=emoji
+    )
+    if not created:
+        reaction.delete()
+    groups = {}
+    for item in message.reactions.all():
+        group = groups.setdefault(
+            item.emoji, {"emoji": item.emoji, "count": 0, "user_ids": []}
+        )
+        group["count"] += 1
+        group["user_ids"].append(item.user_id)
+    message.reactions_payload = list(groups.values())
+    return JsonResponse({"message": _message_payload(message, request.user.id)})
+
+
+@login_required
+@require_POST
+def delete_message(request, message_id):
+    data = _json_body(request)
+    if data is None or data.get("scope") not in {"me", "everyone"}:
+        return _error("Choose whether to delete this message for you or everyone.")
+    message = get_object_or_404(
+        Message.objects.filter(conversation__members=request.user).distinct(),
+        id=message_id,
+    )
+    if data["scope"] == "me":
+        MessageHiddenForUser.objects.get_or_create(
+            message=message, user=request.user
+        )
+        LockedMessage.objects.filter(message=message, user=request.user).delete()
+        return JsonResponse({"deleted_for": "me"})
+    if message.sender_id != request.user.id:
+        return _error("Only the sender can delete a message for everyone.", 403)
+    if message.is_deleted_for_everyone:
+        return _error("This message has already been deleted.", 410)
+
+    with transaction.atomic():
+        if message.attachment:
+            storage = message.attachment.storage
+            name = message.attachment.name
+            transaction.on_commit(lambda storage=storage, name=name: storage.delete(name))
+        message.text = ""
+        message.attachment = ""
+        message.attachment_name = ""
+        message.attachment_content_type = ""
+        message.attachment_preview = ""
+        message.is_voice_note = False
+        message.is_view_once = False
+        message.is_deleted_for_everyone = True
+        message.save(
+            update_fields=[
+                "text",
+                "attachment",
+                "attachment_name",
+                "attachment_content_type",
+                "attachment_preview",
+                "is_voice_note",
+                "is_view_once",
+                "is_deleted_for_everyone",
+            ]
+        )
+        Reaction.objects.filter(message=message).delete()
+        LockedMessage.objects.filter(message=message).delete()
+        MessageViewedBy.objects.filter(message=message).delete()
+
+    return JsonResponse(
+        {
+            "deleted_for": "everyone",
+            "message": _message_payload(message, request.user.id),
+        }
+    )
+
+
+@login_required
+@require_POST
+def view_once_attachment(request, message_id):
+    message = get_object_or_404(
+        Message.objects.filter(conversation__members=request.user)
+        .exclude(hidden_for_users__user=request.user)
+        .distinct(),
+        id=message_id,
+    )
+    if message.sender_id == request.user.id:
+        return _error("Only recipients can open view-once media.", 403)
+    if message.is_deleted_for_everyone or not message.is_view_once or not message.attachment:
+        return _error("This view-once media is no longer available.", 410)
+    if MessageViewedBy.objects.filter(message=message, user=request.user).exists():
+        return _error("This view-once media has already been opened.", 410)
+    try:
+        media_file = message.attachment.open("rb")
+    except OSError:
+        return _error("This media file is no longer available.", 404)
+
+    _, created = MessageViewedBy.objects.get_or_create(
+        message=message, user=request.user
+    )
+    if not created:
+        media_file.close()
+        return _error("This view-once media has already been opened.", 410)
+
+    response = FileResponse(
+        media_file,
+        as_attachment=False,
+        filename=message.attachment_name or None,
+        content_type=message.attachment_content_type or "application/octet-stream",
+    )
+    response["Cache-Control"] = "private, no-store, max-age=0"
+    response["Pragma"] = "no-cache"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@login_required
+@require_GET
+def attachment(request, message_id):
+    message = get_object_or_404(
+        Message.objects.filter(conversation__members=request.user).distinct(),
+        id=message_id,
+    )
+    if MessageHiddenForUser.objects.filter(message=message, user=request.user).exists():
+        return _error("This message is no longer available.", 404)
+    if message.is_view_once or message.is_deleted_for_everyone:
+        return _error("This attachment is not available here.", 404)
+    if not message.attachment:
+        return _error("This message has no attachment.", 404)
+    content_type = message.attachment_content_type or "application/octet-stream"
+    is_inline_media = content_type in VIEW_ONCE_MEDIA_TYPES
+    is_inline_document = content_type in INLINE_DOCUMENT_TYPES
+    force_download = request.GET.get("download") == "1"
+    response = FileResponse(
+        message.attachment.open("rb"),
+        as_attachment=force_download or not (
+            message.is_voice_note or is_inline_media or is_inline_document
+        ),
+        filename=message.attachment_name or message.attachment.name.rsplit("/", 1)[-1],
+        content_type=(
+            "audio/webm"
+            if message.is_voice_note
+            else content_type
+            if is_inline_media or is_inline_document
+            else "application/octet-stream"
+        ),
+    )
+    response["X-Content-Type-Options"] = "nosniff"
+    if is_inline_document and not force_download:
+        response["X-Frame-Options"] = "SAMEORIGIN"
+    return response
+
+
+@login_required
+@require_GET
+def settings(request):
+    return JsonResponse(_settings_payload(request.user))
+
+
+def _settings_payload(user):
+    preferences = _preferences(user)
+    return {
+        "profile": {
+            "name": preferences.display_name or user.get_full_name() or user.username,
+            "email": user.email,
+            "username": user.username,
+            "avatar_url": preferences.avatar.url if preferences.avatar else "",
+        },
+        "privacy": {
+            "is_discoverable": preferences.is_discoverable,
+            "read_receipts": preferences.read_receipts,
+        },
+    }
+
+
+@login_required
+@require_POST
+def update_settings(request):
+    data = _json_body(request)
+    if data is None:
+        return _error("Send valid settings.")
+    preferences = _preferences(request.user)
+    if any(
+        field in data and not isinstance(data[field], bool)
+        for field in ("is_discoverable", "read_receipts")
+    ):
+        return _error("Privacy settings must be on or off.")
+    if "name" in data:
+        name = data["name"]
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 150:
+            return _error("Your name must be between 1 and 150 characters.")
+        preferences.display_name = name.strip()
+    if "email" in data:
+        email = data["email"]
+        if not isinstance(email, str) or len(email) > 254:
+            return _error("Enter a valid email address.")
+        email = email.strip()
+        if email:
+            try:
+                validate_email(email)
+            except ValidationError:
+                return _error("Enter a valid email address.")
+        request.user.email = email
+        request.user.save(update_fields=["email"])
+    for field in ("is_discoverable", "read_receipts"):
+        if field in data:
+            setattr(preferences, field, data[field])
+    preferences.save()
+    return JsonResponse(_settings_payload(request.user))
+
+
+@login_required
+@require_POST
+def update_avatar(request):
+    upload = request.FILES.get("avatar")
+    if not upload:
+        return _error("Choose a profile photo to upload.")
+    if upload.size > 5 * 1024 * 1024:
+        return _error("Profile photos must be 5 MB or smaller.")
+
+    signature = upload.read(12)
+    upload.seek(0)
+    image_types = {
+        "image/jpeg": (".jpg", lambda data: data.startswith(b"\xff\xd8\xff")),
+        "image/png": (".png", lambda data: data.startswith(b"\x89PNG\r\n\x1a\n")),
+        "image/gif": (".gif", lambda data: data.startswith((b"GIF87a", b"GIF89a"))),
+        "image/webp": (".webp", lambda data: data.startswith(b"RIFF") and data[8:12] == b"WEBP"),
+    }
+    image_type = image_types.get(upload.content_type)
+    if not image_type or not image_type[1](signature):
+        return _error("Upload a valid JPG, PNG, GIF, or WebP image.")
+
+    preferences = _preferences(request.user)
+    old_avatar = preferences.avatar.name
+    preferences.avatar.save(f"{uuid.uuid4().hex}{image_type[0]}", upload, save=True)
+    if old_avatar:
+        preferences.avatar.storage.delete(old_avatar)
+    return JsonResponse(_settings_payload(request.user))
+
+
+@login_required
+@require_POST
+def change_username(request):
+    data = _json_body(request)
+    if data is None:
+        return _error("Send a username and your current password.")
+    username = data.get("username")
+    password = data.get("password")
+    if not isinstance(username, str) or not isinstance(password, str):
+        return _error("Send a username and your current password.")
+    if not request.user.check_password(password):
+        return _error("Your current password is incorrect.", 403)
+    username = username.strip()
+    username_field = get_user_model()._meta.get_field("username")
+    if len(username) > username_field.max_length:
+        return _error("That username is too long.")
+    if get_user_model().objects.exclude(id=request.user.id).filter(
+        username__iexact=username
+    ).exists():
+        return _error("That username is already in use.")
+    try:
+        request.user.username = username_field.clean(username, request.user)
+    except ValidationError as error:
+        return _error(" ".join(error.messages))
+    request.user.save(update_fields=["username"])
+    return JsonResponse({"username": request.user.username})
+
+
+@login_required
+@require_POST
+def change_password(request):
+    data = _json_body(request)
+    if data is None or not isinstance(data.get("current_password"), str):
+        return _error("Enter your current and new passwords.")
+    if not request.user.check_password(data["current_password"]):
+        return _error("Your current password is incorrect.", 403)
+    form = SetPasswordForm(
+        request.user,
+        data={
+            "new_password1": data.get("new_password"),
+            "new_password2": data.get("confirm_password"),
+        },
+    )
+    if not form.is_valid():
+        return _error(" ".join(
+            error for errors in form.errors.values() for error in errors
+        ))
+    user = form.save()
+    update_session_auth_hash(request, user)
+    return JsonResponse({"updated": True})
+
+
+@login_required
+@require_POST
+def close_account(request):
+    data = _json_body(request)
+    if data is None or not isinstance(data.get("password"), str):
+        return _error("Enter your password to close your account.")
+    if not request.user.check_password(data["password"]):
+        return _error("Your password is incorrect.", 403)
+    preferences = _preferences(request.user)
+    preferences.is_closed = True
+    preferences.save(update_fields=["is_closed"])
+    logout(request)
+    return JsonResponse({"closed": True})
+
+
+@login_required
+@require_POST
+def delete_account(request):
+    data = _json_body(request)
+    if (
+        data is None
+        or not isinstance(data.get("password"), str)
+        or data.get("confirm_username") != request.user.username
+    ):
+        return _error("Enter your password and exact username to confirm deletion.")
+    user = request.user
+    if not user.check_password(data["password"]):
+        return _error("Your password is incorrect.", 403)
+
+    direct_conversations = Conversation.objects.filter(
+        is_group=False, members=user
+    ).annotate(member_count=Count("members", distinct=True)).filter(member_count__lte=2)
+    messages_to_delete = Message.objects.filter(
+        Q(sender=user) | Q(conversation__in=direct_conversations)
+    ).distinct()
+    file_refs = [
+        (message.attachment.storage, message.attachment.name)
+        for message in messages_to_delete.exclude(attachment="")
+    ]
+
+    with transaction.atomic():
+        messages_to_delete.delete()
+        logout(request)
+        user.delete()
+        Conversation.objects.annotate(member_count=Count("members", distinct=True)).filter(
+            Q(member_count=0) | Q(is_group=False, member_count=1)
+        ).delete()
+        for storage, name in file_refs:
+            transaction.on_commit(lambda storage=storage, name=name: storage.delete(name))
+
+    return JsonResponse({"deleted": True})
+
+
+@login_required
+@require_POST
+def lock_app(request):
+    request.session["app_locked"] = True
+    return JsonResponse({"locked": True})
+
+
+@login_required
+@require_POST
+def unlock_app(request):
+    data = _json_body(request)
+    if data is None or not isinstance(data.get("password"), str):
+        return _error("Enter your account password to unlock CrushChat.")
+    if not request.user.check_password(data["password"]):
+        return _error("That password is incorrect.", 403)
+    request.session.pop("app_locked", None)
+    return JsonResponse({"locked": False})
+
+
+@login_required
+@require_POST
+def mark_all_read(request):
+    now = timezone.now()
+    conversations = Conversation.objects.filter(members=request.user)
+    for conversation in conversations:
+        ConversationRead.objects.update_or_create(
+            conversation=conversation,
+            user=request.user,
+            defaults={"last_read_at": now},
+        )
+    return JsonResponse({"marked_read": conversations.count()})
+
+
+@login_required
+@require_GET
+def locked_messages(request):
+    locks = LockedMessage.objects.filter(
+        user=request.user, message__conversation__members=request.user
+    ).exclude(
+        message__is_deleted_for_everyone=True
+    ).exclude(
+        message__hidden_for_users__user=request.user
+    ).select_related(
+        "message__sender", "message__conversation"
+    ).order_by("-created_at")
+    result = []
+    for lock in locks:
+        message = lock.message
+        message.reveal_locked = True
+        result.append(
+            {
+                "conversation": {
+                    "id": message.conversation_id,
+                    "title": _conversation_payload(message.conversation, request.user)["title"],
+                },
+                "message": _message_payload(message, request.user.id),
+            }
+        )
+    return JsonResponse({"locked_messages": result})
+
+
+@login_required
+@require_POST
+def toggle_message_lock(request, message_id):
+    message = get_object_or_404(
+        Message.objects.filter(conversation__members=request.user).distinct(),
+        id=message_id,
+    )
+    if MessageHiddenForUser.objects.filter(message=message, user=request.user).exists():
+        return _error("This message is no longer available.", 404)
+    if message.is_deleted_for_everyone:
+        return _error("This message has been deleted.", 410)
+    lock, created = LockedMessage.objects.get_or_create(
+        message=message, user=request.user
+    )
+    if not created:
+        lock.delete()
+    return JsonResponse(
+        {
+            "locked": created,
+            "message": _message_payload(message, request.user.id),
+        }
+    )

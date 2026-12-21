@@ -1,0 +1,1281 @@
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Camera,
+  CheckCheck,
+  Download,
+  Eye,
+  EyeOff,
+  File,
+  Heart,
+  Image,
+  LockKeyhole,
+  LogOut,
+  MessageSquare,
+  Mic,
+  MoreHorizontal,
+  Paperclip,
+  Plus,
+  Reply,
+  Search,
+  Send,
+  Settings,
+  ShieldCheck,
+  Smile,
+  Sparkles,
+  Square,
+  Trash2,
+  UserRound,
+  UsersRound,
+  Video,
+  X,
+} from "lucide-react";
+import LockedMessagesPage from "./LockedMessagesPage.jsx";
+import ProfilePage from "./ProfilePage.jsx";
+import SettingsPage from "./SettingsPage.jsx";
+
+const EmojiPicker = lazy(() => import("emoji-picker-react"));
+const REACTIONS = ["❤️", "👍", "😂", "😮", "✨"];
+const VIEW_ONCE_MEDIA_TYPES = new Set([
+  "image/avif",
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "video/mp4",
+  "video/ogg",
+  "video/webm",
+]);
+const INLINE_DOCUMENT_TYPES = new Set(["application/pdf", "text/plain"]);
+const DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const MAX_CHAT_IMAGE_DIMENSION = 1200;
+const MAX_CHAT_IMAGE_SIZE = 1024 * 1024;
+
+function isDocxAttachment(message) {
+  return message.attachment_content_type === DOCX_CONTENT_TYPE
+    || message.attachment_name?.toLowerCase().endsWith(".docx");
+}
+
+function isPdfAttachment(message) {
+  return message.attachment_content_type === "application/pdf"
+    || message.attachment_name?.toLowerCase().endsWith(".pdf");
+}
+
+function initials(text = "") {
+  return text.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "?";
+}
+
+async function optimizeChatImage(file) {
+  if (!file.type.startsWith("image/") || file.type === "image/gif") return file;
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("Image resizing is not supported in this browser.");
+  }
+
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, MAX_CHAT_IMAGE_DIMENSION / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.size <= MAX_CHAT_IMAGE_SIZE) return file;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not prepare this image for sending.");
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob((result) => {
+        if (result) resolve(result);
+        else reject(new Error("Could not compress this image for sending."));
+      }, "image/webp", 0.82);
+    });
+    if (scale === 1 && blob.size >= file.size) return file;
+
+    const extension = blob.type === "image/webp" ? "webp" : "png";
+    return new File([blob], `${file.name.replace(/\.[^.]+$/, "")}.${extension}`, {
+      type: blob.type,
+      lastModified: file.lastModified,
+    });
+  } finally {
+    bitmap.close();
+  }
+}
+
+function shortTime(iso) {
+  if (!iso) return "";
+  const date = new Date(iso);
+  return date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    : date.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function AppLockScreen({ onUnlock, csrfToken }) {
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await onUnlock(password);
+      setPassword("");
+    } catch (unlockError) {
+      setError(unlockError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="auth-page lock-page">
+      <section className="auth-card">
+        <div className="auth-art" aria-hidden="true"><LockKeyhole /><Sparkles /></div>
+        <p className="eyebrow">Your conversations are protected</p>
+        <h1>CrushChat is<br /><em>locked.</em></h1>
+        <p className="auth-copy">Enter your account password to continue.</p>
+        <form className="auth-form" onSubmit={submit}>
+          <label className="field-label" htmlFor="unlock-password">Account password</label>
+          <input id="unlock-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required autoFocus />
+          {error && <p className="form-errors" role="alert">{error}</p>}
+          <button className="primary-button auth-submit" type="submit" disabled={busy}>Unlock app <ArrowRight aria-hidden="true" /></button>
+        </form>
+        <form method="post" action="/logout/"><input type="hidden" name="csrfmiddlewaretoken" value={csrfToken} /><button className="logout-button lock-signout" type="submit"><LogOut aria-hidden="true" />Sign out instead</button></form>
+      </section>
+    </main>
+  );
+}
+
+export default function App() {
+  const root = document.getElementById("root");
+  const [csrfToken, setCsrfToken] = useState(document.querySelector("[name=csrfmiddlewaretoken]")?.value || "");
+  const [currentUser, setCurrentUser] = useState(root.dataset.currentUser ? {
+    username: root.dataset.currentUser,
+    name: root.dataset.currentName,
+  } : null);
+  const [sessionLoaded, setSessionLoaded] = useState(Boolean(root.dataset.currentUser));
+  const [conversations, setConversations] = useState([]);
+  const [people, setPeople] = useState([]);
+  const [active, setActive] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [reply, setReply] = useState(null);
+  const [query, setQuery] = useState("");
+  const [peopleQuery, setPeopleQuery] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [messageText, setMessageText] = useState("");
+  const [file, setFile] = useState(null);
+  const [filePreviewUrl, setFilePreviewUrl] = useState("");
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [mobileReactionFor, setMobileReactionFor] = useState(null);
+  const [viewOnce, setViewOnce] = useState(false);
+  const [viewOnceViewer, setViewOnceViewer] = useState(null);
+  const [imagePreview, setImagePreview] = useState(null);
+  const [documentPreview, setDocumentPreview] = useState(null);
+  const [documentPreviewLoading, setDocumentPreviewLoading] = useState(false);
+  const [documentPreviewError, setDocumentPreviewError] = useState("");
+  const [deletePrompt, setDeletePrompt] = useState(null);
+  const [voiceBlob, setVoiceBlob] = useState(null);
+  const [recording, setRecording] = useState(false);
+  const [toast, setToast] = useState("");
+  const [mobilePane, setMobilePane] = useState("chats");
+  const [page, setPage] = useState("chat");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsData, setSettingsData] = useState(null);
+  const [lockedMessages, setLockedMessages] = useState([]);
+  const [appLocked, setAppLocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const newChatDialog = useRef(null);
+  const groupDialog = useRef(null);
+  const menuRef = useRef(null);
+  const emojiPickerRef = useRef(null);
+  const messageTouchRef = useRef(null);
+  const suppressMessageClickRef = useRef(null);
+  const messagesArea = useRef(null);
+  const documentPreviewContent = useRef(null);
+  const fileInput = useRef(null);
+  const textarea = useRef(null);
+  const recorder = useRef(null);
+  const scrollToBottomRef = useRef(false);
+  const viewOnceEligible = Boolean(file && VIEW_ONCE_MEDIA_TYPES.has(file.type));
+  const filePreviewIsImage = Boolean(file && file.type.startsWith("image/"));
+  const filePreviewIsVideo = Boolean(file && file.type.startsWith("video/"));
+  const filePreviewIsPdf = Boolean(file && isPdfAttachment({
+    attachment_content_type: file.type,
+    attachment_name: file.name,
+  }));
+  const filePreviewIsDocx = Boolean(file && isDocxAttachment({
+    attachment_content_type: file.type,
+    attachment_name: file.name,
+  }));
+
+  useEffect(() => {
+    if (!filePreviewIsImage && !filePreviewIsVideo && !filePreviewIsPdf && !filePreviewIsDocx) {
+      setFilePreviewUrl("");
+      return undefined;
+    }
+
+    const previewUrl = URL.createObjectURL(file);
+    setFilePreviewUrl(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [file, filePreviewIsImage, filePreviewIsVideo, filePreviewIsPdf, filePreviewIsDocx]);
+
+  async function request(url, options = {}) {
+    const response = await fetch(url, {
+      ...options,
+      headers: { "X-CSRFToken": csrfToken, ...(options.headers || {}) },
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Something went wrong. Please try again.");
+    return data;
+  }
+
+  function notify(message) {
+    setToast(message);
+    window.clearTimeout(notify.timeout);
+    notify.timeout = window.setTimeout(() => setToast(""), 2800);
+  }
+
+  async function refreshConversations() {
+    const data = await request("/api/conversations/");
+    setConversations(data.conversations);
+    return data.conversations;
+  }
+
+  async function loadAppData() {
+    const [conversationData, peopleData] = await Promise.all([
+      request("/api/conversations/"),
+      request("/api/users/"),
+    ]);
+    setConversations(conversationData.conversations);
+    setPeople(peopleData.users);
+  }
+
+  useEffect(() => {
+    request("/api/session/")
+      .then(async (session) => {
+        setCsrfToken(session.csrf_token);
+        setCurrentUser(session.user);
+        setAppLocked(session.locked);
+        setSessionLoaded(true);
+        if (session.user && !session.locked) await loadAppData();
+      })
+      .catch((error) => {
+        setSessionLoaded(true);
+        notify(error.message);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    function closeMenu(event) {
+      if (event.key === "Escape" || !menuRef.current?.contains(event.target)) {
+        setMenuOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", closeMenu);
+    document.addEventListener("keydown", closeMenu);
+    return () => {
+      document.removeEventListener("pointerdown", closeMenu);
+      document.removeEventListener("keydown", closeMenu);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!emojiPickerOpen) return undefined;
+    function closeEmojiPicker(event) {
+      if (event.type === "keydown") {
+        if (event.key === "Escape") setEmojiPickerOpen(false);
+        return;
+      }
+      if (!emojiPickerRef.current?.contains(event.target)) {
+        setEmojiPickerOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", closeEmojiPicker);
+    document.addEventListener("keydown", closeEmojiPicker);
+    return () => {
+      document.removeEventListener("pointerdown", closeEmojiPicker);
+      document.removeEventListener("keydown", closeEmojiPicker);
+    };
+  }, [emojiPickerOpen]);
+
+  useEffect(() => {
+    if (mobileReactionFor === null) return undefined;
+    function closeMobileReactions(event) {
+      if (event.type === "keydown") {
+        if (event.key === "Escape") setMobileReactionFor(null);
+        return;
+      }
+      if (!event.target.closest?.(".mobile-reaction-bar")) {
+        setMobileReactionFor(null);
+      }
+    }
+    document.addEventListener("pointerdown", closeMobileReactions);
+    document.addEventListener("keydown", closeMobileReactions);
+    return () => {
+      document.removeEventListener("pointerdown", closeMobileReactions);
+      document.removeEventListener("keydown", closeMobileReactions);
+    };
+  }, [mobileReactionFor]);
+
+  useEffect(() => () => {
+    if (messageTouchRef.current?.timer) {
+      window.clearTimeout(messageTouchRef.current.timer);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!messagesArea.current) return;
+    const area = messagesArea.current;
+    const nearBottom = area.scrollHeight - area.scrollTop - area.clientHeight < 100;
+    if (scrollToBottomRef.current || nearBottom) area.scrollTop = area.scrollHeight;
+    scrollToBottomRef.current = false;
+  }, [messages]);
+
+  useEffect(() => {
+    if (!active || page !== "chat" || appLocked) return undefined;
+    const interval = window.setInterval(async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const [messageData, conversationData] = await Promise.all([
+          request(`/api/conversations/${active.id}/messages/`),
+          request("/api/conversations/"),
+        ]);
+        setMessages(messageData.messages);
+        setConversations(conversationData.conversations);
+      } catch (error) {
+        notify(error.message);
+      }
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [active?.id, page, appLocked]);
+
+  useEffect(() => {
+    if (!viewOnceViewer) return undefined;
+    const closeOnBackground = () => {
+      if (document.visibilityState !== "visible") setViewOnceViewer(null);
+    };
+    const closeOnBlur = () => setViewOnceViewer(null);
+    document.addEventListener("visibilitychange", closeOnBackground);
+    window.addEventListener("blur", closeOnBlur);
+    return () => {
+      document.removeEventListener("visibilitychange", closeOnBackground);
+      window.removeEventListener("blur", closeOnBlur);
+      URL.revokeObjectURL(viewOnceViewer.url);
+    };
+  }, [viewOnceViewer]);
+
+  useEffect(() => {
+    if (!imagePreview && !documentPreview) return undefined;
+    function closeOnEscape(event) {
+      if (event.key === "Escape") {
+        setImagePreview(null);
+        setDocumentPreview(null);
+      }
+    }
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [imagePreview, documentPreview]);
+
+  useEffect(() => {
+    if (!documentPreview || documentPreview.type !== "docx") {
+      setDocumentPreviewLoading(false);
+      setDocumentPreviewError("");
+      return undefined;
+    }
+
+    const container = documentPreviewContent.current;
+    if (!container) return undefined;
+    let cancelled = false;
+    container.replaceChildren();
+    setDocumentPreviewLoading(true);
+    setDocumentPreviewError("");
+
+    async function renderDocument() {
+      try {
+        let content;
+        if (documentPreview.file) {
+          content = await documentPreview.file.arrayBuffer();
+        } else {
+          const response = await fetch(documentPreview.url);
+          if (!response.ok) throw new Error("Could not load this document.");
+          content = await response.arrayBuffer();
+        }
+        if (cancelled) return;
+        const { renderAsync } = await import("docx-preview");
+        await renderAsync(content, container, container, {
+          className: "crushchat-docx",
+          useBase64URL: true,
+        });
+        if (!cancelled) setDocumentPreviewLoading(false);
+      } catch (error) {
+        if (cancelled) return;
+        setDocumentPreviewError(error.message || "Could not preview this document.");
+        setDocumentPreviewLoading(false);
+      }
+    }
+
+    renderDocument();
+    return () => {
+      cancelled = true;
+      container.replaceChildren();
+    };
+  }, [documentPreview]);
+
+  function renderConversation(conversation, index) {
+    const last = conversation.last_message;
+    const preview = last ? `${last.sender === currentUser?.username ? "You: " : ""}${last.text}` : "Start a conversation";
+    return (
+      <button
+        className={`conversation-item ${active?.id === conversation.id ? "active" : ""}`}
+        key={conversation.id}
+        onClick={() => selectConversation(conversation)}
+      >
+        <span className={`avatar conversation-avatar ${conversation.is_group ? "group-avatar" : `tone-${index % 4}`}`}>{conversation.initials}</span>
+        <span className="conversation-copy">
+          <span className="conversation-topline"><strong>{conversation.title}</strong><span className="conversation-meta">{conversation.unread_count > 0 && <span className="unread-badge">{conversation.unread_count}</span>}<time>{last ? shortTime(last.created_at) : ""}</time></span></span>
+          <span className="conversation-preview">{preview}</span>
+        </span>
+      </button>
+    );
+  }
+
+  async function selectConversation(conversation) {
+    setActive(conversation);
+    scrollToBottomRef.current = true;
+    setReply(null);
+    setEmojiPickerOpen(false);
+    setMobileReactionFor(null);
+    setFile(null);
+    setViewOnce(false);
+    setViewOnceViewer(null);
+    setVoiceBlob(null);
+    setMobilePane("chat");
+    try {
+      const data = await request(`/api/conversations/${conversation.id}/messages/`);
+      scrollToBottomRef.current = true;
+      setMessages(data.messages);
+      await refreshConversations();
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function startDirect(username) {
+    try {
+      const data = await request("/api/conversations/direct/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username }),
+      });
+      const updated = await refreshConversations();
+      newChatDialog.current.close();
+      await selectConversation(updated.find((item) => item.id === data.conversation.id) || data.conversation);
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function createGroup(event) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const usernames = form.getAll("members");
+    try {
+      const data = await request("/api/conversations/group/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: form.get("name"), usernames }),
+      });
+      const updated = await refreshConversations();
+      groupDialog.current.close();
+      formElement.reset();
+      await selectConversation(updated.find((item) => item.id === data.conversation.id) || data.conversation);
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function toggleReaction(messageId, emoji) {
+    try {
+      const data = await request(`/api/messages/${messageId}/react/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emoji }),
+      });
+      setMessages((items) => items.map((item) => item.id === Number(messageId) ? data.message : item));
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  function insertEmoji(emoji) {
+    const input = textarea.current;
+    const start = input?.selectionStart ?? messageText.length;
+    const end = input?.selectionEnd ?? start;
+    const updatedText = `${messageText.slice(0, start)}${emoji}${messageText.slice(end)}`;
+    setMessageText(updatedText);
+    setEmojiPickerOpen(false);
+    requestAnimationFrame(() => {
+      if (!input) return;
+      input.focus();
+      const cursor = start + emoji.length;
+      input.setSelectionRange(cursor, cursor);
+      input.style.height = "auto";
+      input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
+    });
+  }
+
+  function startMessageTouch(event, message) {
+    if (event.touches.length !== 1) return;
+    if (event.target.closest?.(".message-actions, .mobile-reaction-bar, input, textarea, audio, video")) return;
+    if (messageTouchRef.current?.timer) {
+      window.clearTimeout(messageTouchRef.current.timer);
+    }
+    const touch = event.touches[0];
+    const gesture = {
+      message,
+      target: event.target,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      deltaX: 0,
+      deltaY: 0,
+      longPressed: false,
+      timer: null,
+    };
+    gesture.timer = window.setTimeout(() => {
+      if (messageTouchRef.current !== gesture) return;
+      gesture.longPressed = true;
+      setMobileReactionFor(message.id);
+      navigator.vibrate?.(12);
+    }, 480);
+    messageTouchRef.current = gesture;
+  }
+
+  function moveMessageTouch(event) {
+    const gesture = messageTouchRef.current;
+    const touch = event.touches[0];
+    if (!gesture || !touch) return;
+    gesture.deltaX = touch.clientX - gesture.startX;
+    gesture.deltaY = touch.clientY - gesture.startY;
+    if (Math.abs(gesture.deltaX) > 10 || Math.abs(gesture.deltaY) > 10) {
+      window.clearTimeout(gesture.timer);
+    }
+  }
+
+  function endMessageTouch(message, event) {
+    const gesture = messageTouchRef.current;
+    if (!gesture) return;
+    window.clearTimeout(gesture.timer);
+    const swipedRight = !gesture.longPressed && gesture.message.id === message.id
+      && gesture.deltaX > 64 && gesture.deltaX > Math.abs(gesture.deltaY) * 1.3;
+    const clickableTarget = gesture.target.closest?.("button, a");
+    if (clickableTarget && (gesture.longPressed || swipedRight)) {
+      suppressMessageClickRef.current = clickableTarget;
+      window.setTimeout(() => {
+        if (suppressMessageClickRef.current === clickableTarget) {
+          suppressMessageClickRef.current = null;
+        }
+      }, 500);
+    }
+    if (gesture.longPressed || swipedRight) {
+      event.preventDefault();
+    }
+    if (swipedRight) {
+      setReply(message);
+      setMobileReactionFor(null);
+      requestAnimationFrame(() => textarea.current?.focus());
+    }
+    messageTouchRef.current = null;
+  }
+
+  function suppressGestureClick(event) {
+    const target = suppressMessageClickRef.current;
+    if (!target || (target !== event.target && !target.contains(event.target))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    suppressMessageClickRef.current = null;
+  }
+
+  function cancelMessageTouch() {
+    if (messageTouchRef.current?.timer) {
+      window.clearTimeout(messageTouchRef.current.timer);
+    }
+    messageTouchRef.current = null;
+  }
+
+  async function toggleMessageLock(messageId) {
+    try {
+      const data = await request(`/api/messages/${messageId}/lock/`, { method: "POST" });
+      setMessages((items) => items.map((item) => item.id === Number(messageId) ? data.message : item));
+      const conversationsData = await request("/api/conversations/");
+      setConversations(conversationsData.conversations);
+      return data.locked;
+    } catch (error) {
+      notify(error.message);
+      return undefined;
+    }
+  }
+
+  function scrollToMessage(messageId) {
+    document.getElementById(`message-${messageId}`)?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+  }
+
+  async function openViewOnce(messageId) {
+    try {
+      const response = await fetch(`/api/messages/${messageId}/view-once/`, {
+        method: "POST",
+        headers: { "X-CSRFToken": csrfToken },
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || "This media is no longer available.");
+      }
+      const media = await response.blob();
+      const url = URL.createObjectURL(media);
+      setViewOnceViewer({ url, type: media.type });
+      const data = await request(`/api/conversations/${active.id}/messages/`);
+      scrollToBottomRef.current = false;
+      setMessages(data.messages);
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function confirmDeleteMessage(scope) {
+    if (!deletePrompt) return;
+    try {
+      const result = await request(`/api/messages/${deletePrompt.id}/delete/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope }),
+      });
+      if (scope === "me") {
+        setMessages((items) => items.filter((item) => item.id !== deletePrompt.id));
+      } else {
+        setMessages((items) => items.map((item) => (
+          item.id === deletePrompt.id ? result.message : item
+        )));
+      }
+      setDeletePrompt(null);
+      await refreshConversations();
+      notify(scope === "me" ? "Message deleted for you." : "Message deleted for everyone.");
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function updateSettings(changes) {
+    const data = await request("/api/settings/update/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(changes),
+    });
+    setSettingsData(data);
+    setCurrentUser((user) => ({
+      ...user,
+      ...data.profile,
+      initials: initials(data.profile.name),
+      ...data.privacy,
+    }));
+    return data;
+  }
+
+  async function openSettings() {
+    setMenuOpen(false);
+    try {
+      const data = await request("/api/settings/");
+      setSettingsData(data);
+      setPage("settings");
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function openProfile() {
+    setMenuOpen(false);
+    try {
+      const data = await request("/api/settings/");
+      setSettingsData(data);
+      setPage("profile");
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function uploadProfilePhoto(file) {
+    const formData = new FormData();
+    formData.append("avatar", file);
+    const data = await request("/api/settings/avatar/", {
+      method: "POST",
+      body: formData,
+    });
+    setSettingsData(data);
+    setCurrentUser((user) => ({
+      ...user,
+      ...data.profile,
+      initials: initials(data.profile.name),
+      ...data.privacy,
+    }));
+    return data;
+  }
+
+  async function openLockedMessages() {
+    setMenuOpen(false);
+    try {
+      const data = await request("/api/locked-messages/");
+      setLockedMessages(data.locked_messages);
+      setPage("locked");
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function hideProfile() {
+    setMenuOpen(false);
+    try {
+      await updateSettings({ is_discoverable: !currentUser.is_discoverable });
+      notify(currentUser.is_discoverable ? "Your profile is hidden from people search." : "Your profile is discoverable again.");
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function markAllRead() {
+    setMenuOpen(false);
+    try {
+      await request("/api/conversations/read-all/", { method: "POST" });
+      await refreshConversations();
+      notify("All conversations marked as read.");
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function lockApp() {
+    setMenuOpen(false);
+    try {
+      await request("/api/app/lock/", { method: "POST" });
+      setAppLocked(true);
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function unlockApp(password) {
+    await request("/api/app/unlock/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    setAppLocked(false);
+    await loadAppData();
+  }
+
+  async function changeUsername(data) {
+    const result = await request("/api/settings/username/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    setCurrentUser((user) => ({ ...user, username: result.username }));
+    setSettingsData((current) => ({
+      ...current,
+      profile: { ...current.profile, username: result.username },
+    }));
+  }
+
+  async function changePassword(data) {
+    await request("/api/settings/password/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  }
+
+  async function closeAccount(password) {
+    await request("/api/account/close/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+    window.location.assign("/login/");
+  }
+
+  async function deleteAccount(data) {
+    await request("/api/account/delete/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    window.location.assign("/login/");
+  }
+
+  async function unlockMessage(messageId) {
+    const changed = await toggleMessageLock(messageId);
+    if (changed === undefined) return;
+    try {
+      const data = await request("/api/locked-messages/");
+      setLockedMessages(data.locked_messages);
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+
+  async function sendMessage(event) {
+    event.preventDefault();
+    if (!active || (!messageText.trim() && !file && !voiceBlob)) return;
+    const formData = new FormData();
+    formData.append("text", messageText.trim());
+    if (reply) formData.append("reply_to", reply.id);
+    if (viewOnce) formData.append("is_view_once", "true");
+    if (voiceBlob) {
+      formData.append("file", voiceBlob, "voice-note.webm");
+      formData.append("is_voice_note", "true");
+    } else if (file) {
+      formData.append("file", file);
+    }
+    setBusy(true);
+    try {
+      const data = await request(`/api/conversations/${active.id}/messages/send/`, {
+        method: "POST",
+        body: formData,
+      });
+      scrollToBottomRef.current = true;
+      setMessages((items) => [...items, data.message]);
+      setMessageText("");
+      setReply(null);
+      setFile(null);
+      setEmojiPickerOpen(false);
+      setViewOnce(false);
+      setVoiceBlob(null);
+      if (fileInput.current) fileInput.current.value = "";
+      if (textarea.current) textarea.current.style.height = "auto";
+      await refreshConversations();
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function selectAttachment(event) {
+    const selectedFile = event.target.files[0] || null;
+    if (!selectedFile) return;
+    setBusy(true);
+    try {
+      const preparedFile = await optimizeChatImage(selectedFile);
+      setFile(preparedFile);
+      setVoiceBlob(null);
+      if (!VIEW_ONCE_MEDIA_TYPES.has(preparedFile.type)) setViewOnce(false);
+    } catch (error) {
+      notify(error.message || "Could not prepare this image for sending.");
+      event.target.value = "";
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleRecording() {
+    if (recorder.current) {
+      recorder.current.stop();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      notify("Voice recording is not supported in this browser.");
+      return;
+    }
+    setFile(null);
+    if (fileInput.current) fileInput.current.value = "";
+    setViewOnce(false);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const activeRecorder = new MediaRecorder(stream);
+      const chunks = [];
+      activeRecorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+      activeRecorder.onstop = () => {
+        setVoiceBlob(new Blob(chunks, { type: activeRecorder.mimeType || "audio/webm" }));
+        stream.getTracks().forEach((track) => track.stop());
+        recorder.current = null;
+        setRecording(false);
+      };
+      activeRecorder.start();
+      recorder.current = activeRecorder;
+      setRecording(true);
+    } catch {
+      notify("Microphone access was not allowed.");
+    }
+  }
+
+  const visibleConversations = conversations.filter((conversation) =>
+    (filter !== "groups" || conversation.is_group)
+    && conversation.title.toLowerCase().includes(query.trim().toLowerCase())
+  );
+  const visiblePeople = people.filter((person) =>
+    `${person.name} ${person.username}`.toLowerCase().includes(peopleQuery.trim().toLowerCase())
+  );
+
+  function openNewChat() {
+    setPeopleQuery("");
+    newChatDialog.current.showModal();
+  }
+
+  function showGroups() {
+    setFilter("groups");
+    setMobilePane(active ? "chat" : "chats");
+  }
+
+  if (!sessionLoaded) {
+    return <main className="auth-page"><section className="auth-card"><a className="brand auth-brand" href="/"><span className="brand-mark">c</span><span>crush<span className="brand-light">chat</span></span></a><p className="auth-copy">Connecting to your conversations...</p></section></main>;
+  }
+
+  if (!currentUser) {
+    return (
+      <main className="auth-page">
+        <section className="auth-card">
+          <a className="brand auth-brand" href="/"><span className="brand-mark">c</span><span>crush<span className="brand-light">chat</span></span></a>
+          <div className="auth-art" aria-hidden="true"><Heart /><Sparkles /><Sparkles /></div>
+          <p className="eyebrow">A little closer, every day</p>
+          <h1>Welcome to<br /><em>CrushChat.</em></h1>
+          <p className="auth-copy">Sign in or create an account to find your people.</p>
+          <a className="primary-button auth-submit" href="/login/">Sign in <ArrowRight aria-hidden="true" /></a>
+          <p className="auth-switch">New around here? <a href="/signup/">Create an account</a></p>
+        </section>
+      </main>
+    );
+  }
+
+  if (appLocked) {
+    return <AppLockScreen onUnlock={unlockApp} csrfToken={csrfToken} />;
+  }
+
+  return (
+    <>
+      <main className={`app-shell ${mobilePane === "chat" ? "mobile-chat-open" : ""} ${page !== "chat" ? "mobile-page-open" : ""} ${active ? "has-active-conversation" : ""}`}>
+        <nav className="desktop-rail" aria-label="Main navigation">
+          <a className="rail-brand" href="/" aria-label="CrushChat home">c</a>
+          <button className={`rail-button ${page === "chat" && filter === "all" ? "active" : ""}`} onClick={() => { setPage("chat"); setFilter("all"); }} aria-label="Chats" title="Chats"><MessageSquare aria-hidden="true" /></button>
+          <button className={`rail-button ${page === "chat" && filter === "groups" ? "active" : ""}`} onClick={() => { setPage("chat"); showGroups(); }} aria-label="Groups" title="Groups"><UsersRound aria-hidden="true" /></button>
+          <button className="rail-button rail-new" onClick={openNewChat} aria-label="New chat" title="New chat"><Plus aria-hidden="true" /></button>
+          <button className={`rail-button ${page === "profile" ? "active" : ""}`} onClick={openProfile} aria-label="Profile and settings" title="Profile"><Settings aria-hidden="true" /></button>
+          <span className="rail-spacer" />
+          <form method="post" action="/logout/"><input type="hidden" name="csrfmiddlewaretoken" value={csrfToken} /><button className="rail-avatar" type="submit" aria-label="Sign out">{currentUser.initials}</button></form>
+        </nav>
+        <aside className="sidebar">
+          <div className="brand-row">
+            <a className="brand" href="/" aria-label="CrushChat home"><span className="brand-mark">c</span><span>crush<span className="brand-light">chat</span></span></a>
+            <div className="brand-actions">
+              <button className="icon-button camera-button" aria-label="Camera" title="Camera"><Camera aria-hidden="true" /></button>
+              <button className="text-button desktop-create" onClick={openNewChat} aria-label="Start a new chat" title="Start a new chat"><Plus aria-hidden="true" /></button>
+              <button className="icon-button more-button" onClick={() => setMenuOpen((open) => !open)} aria-label="More chat options" title="More options" aria-haspopup="menu" aria-expanded={menuOpen}><MoreHorizontal aria-hidden="true" /></button>
+              {menuOpen && <div className="chat-menu" role="menu" ref={menuRef}>
+                <button role="menuitem" onClick={openLockedMessages}><LockKeyhole aria-hidden="true" />Locked messages</button>
+                <button role="menuitem" onClick={hideProfile}>{currentUser.is_discoverable ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}{currentUser.is_discoverable ? "Hide profile" : "Show profile"}</button>
+                <button role="menuitem" onClick={openSettings}><Settings aria-hidden="true" />Settings</button>
+                <button role="menuitem" onClick={markAllRead}><CheckCheck aria-hidden="true" />Mark all read</button>
+                <button role="menuitem" onClick={lockApp}><LockKeyhole aria-hidden="true" />Lock app</button>
+              </div>}
+            </div>
+          </div>
+          <div className="section-heading"><span>Chats</span><button className="text-button mobile-create" onClick={openNewChat} aria-label="Start a new chat" title="Start a new chat"><Plus aria-hidden="true" /></button></div>
+          <label className="search-box"><span><Search aria-hidden="true" /></span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search or start a new chat" /></label>
+          <div className="filter-tabs" role="tablist">
+            <button className={`filter-tab ${filter === "all" ? "active" : ""}`} onClick={() => setFilter("all")}>All <span>{conversations.length}</span></button>
+            <button className={`filter-tab ${filter === "groups" ? "active" : ""}`} onClick={() => setFilter("groups")}>Groups</button>
+          </div>
+          <nav className="conversation-list" aria-label="Conversations">
+            {visibleConversations.length
+              ? visibleConversations.map(renderConversation)
+              : <div className="empty-list">{query ? "No conversations match that search." : filter === "groups" ? "Your groups will show up here." : "Your conversations will show up here. Start with a hello."}</div>}
+          </nav>
+          <div className="sidebar-bottom">
+            <div className="sidebar-note"><span className="note-spark"><Sparkles aria-hidden="true" /></span><span>Little moments make<br />the best conversations.</span></div>
+            <form method="post" action="/logout/"><input type="hidden" name="csrfmiddlewaretoken" value={csrfToken} /><button className="logout-button" type="submit"><LogOut aria-hidden="true" />Sign out</button></form>
+          </div>
+        </aside>
+
+        <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+          <button className={page === "chat" && filter === "all" ? "active" : ""} onClick={() => { setPage("chat"); setFilter("all"); setMobilePane("chats"); }}><span><MessageSquare aria-hidden="true" /></span>Chats</button>
+          <button className={page === "chat" && filter === "groups" ? "active" : ""} onClick={() => { setPage("chat"); showGroups(); }}><span><UsersRound aria-hidden="true" /></span>Groups</button>
+          <button onClick={openNewChat}><span><Plus aria-hidden="true" /></span>New chat</button>
+          <button className={page === "profile" ? "active" : ""} onClick={openProfile}><span><Settings aria-hidden="true" /></span>Profile</button>
+        </nav>
+
+        <section className="main-panel">
+          {page === "settings" && settingsData ? (
+            <SettingsPage
+              settings={settingsData}
+              inviteLink={`${window.location.origin}/signup/`}
+              onBack={() => setPage("chat")}
+              onUpdateSettings={updateSettings}
+              onChangeUsername={changeUsername}
+              onChangePassword={changePassword}
+              onCloseAccount={closeAccount}
+              onDeleteAccount={deleteAccount}
+            />
+          ) : page === "profile" && settingsData ? (
+            <ProfilePage
+              settings={settingsData}
+              onUpdateSettings={updateSettings}
+              onUploadPhoto={uploadProfilePhoto}
+            />
+          ) : page === "locked" ? (
+            <LockedMessagesPage
+              items={lockedMessages}
+              onBack={() => setPage("chat")}
+              onUnlock={unlockMessage}
+              onOpenConversation={(conversationId) => {
+                const conversation = conversations.find((item) => item.id === conversationId);
+                setPage("chat");
+                if (conversation) selectConversation(conversation);
+              }}
+            />
+          ) : (
+          <>
+          <header className="topbar">
+            <div className="breadcrumb">Your space <span>/</span> <b>{active?.title || "Messages"}</b></div>
+            <div className="topbar-right"><span className="secure-label"><ShieldCheck aria-hidden="true" /> A little more personal</span><div className="avatar avatar-small avatar-lilac">{currentUser.avatar_url && <img src={currentUser.avatar_url} alt="" />}<span>{currentUser.initials}</span></div></div>
+          </header>
+
+          {!active ? (
+            <section className="welcome-state">
+              <div className="welcome-art" aria-hidden="true"><div className="art-orbit orbit-one" /><div className="art-orbit orbit-two" /><Heart className="art-heart" /><Sparkles className="art-star star-one" /><Sparkles className="art-star star-two" /><span className="art-dot" /></div>
+              <p className="eyebrow">A space for your people</p>
+              <h1>Good chats start<br />with <em>hello.</em></h1>
+              <p className="welcome-copy">Catch up, share a little something, or just say hi.<br />Your next favorite conversation is one message away.</p>
+              <button className="primary-button" onClick={openNewChat}><Plus aria-hidden="true" /> Start a conversation</button>
+              <div className="welcome-foot"><Sparkles aria-hidden="true" /> Your people are just a message away</div>
+            </section>
+          ) : (
+            <section className="chat-view">
+              <header className="chat-header">
+                <div className="chat-person"><button className="icon-button mobile-back" onClick={() => setMobilePane("chats")} aria-label="Back to chats"><ArrowLeft aria-hidden="true" /></button><div className={`avatar avatar-chat ${active.is_group ? "group-avatar" : ""}`}>{active.initials}</div><div><h2>{active.title}</h2><p>{active.subtitle}</p></div></div>
+                <div className="chat-header-actions"><button className="icon-button" aria-label="Search messages" title="Search messages"><Search aria-hidden="true" /></button><button className="icon-button" aria-label="More options" title="More options"><MoreHorizontal aria-hidden="true" /></button></div>
+              </header>
+              <div className="messages-area" ref={messagesArea}>
+                <div className="message-intro"><Sparkles className="intro-icon" aria-hidden="true" /><p>{messages.length ? "A little space for your conversation." : "This is the beginning of something good."}</p></div>
+                <div className="message-list">
+                  {messages.map((message) => (
+                    <article id={`message-${message.id}`} className={`message-row ${message.mine ? "mine" : ""} ${active.is_group ? "group-message" : ""}`} key={message.id}>
+                      {!message.mine && <span className="avatar message-avatar" title={message.sender.name} aria-label={`${message.sender.name}'s profile`}>
+                        {message.sender.avatar_url && <img src={message.sender.avatar_url} alt="" onError={(event) => { event.currentTarget.hidden = true; event.currentTarget.nextElementSibling.hidden = false; }} />}
+                        <span hidden={Boolean(message.sender.avatar_url)}>{(message.sender.name?.trim()?.[0] || "?").toUpperCase()}</span>
+                      </span>}
+                      <div
+                        className="message-content"
+                        onTouchStart={(event) => startMessageTouch(event, message)}
+                        onTouchMove={moveMessageTouch}
+                        onTouchEnd={(event) => endMessageTouch(message, event)}
+                        onTouchCancel={cancelMessageTouch}
+                        onClickCapture={suppressGestureClick}
+                      >
+                        {mobileReactionFor === message.id && <div className="mobile-reaction-bar" role="toolbar" aria-label="React to message">
+                          {REACTIONS.map((emoji) => <button key={emoji} type="button" aria-label={`React ${emoji}`} onClick={() => { toggleReaction(message.id, emoji); setMobileReactionFor(null); }}>{emoji}</button>)}
+                          <button type="button" aria-label="Reply to message" onClick={() => { setReply(message); setMobileReactionFor(null); }}><Reply aria-hidden="true" /></button>
+                        </div>}
+                        <div className="message-meta">{(message.mine || active.is_group) && <strong>{message.mine ? "You" : message.sender.name}</strong>}<time>{shortTime(message.created_at)}</time></div>
+                        {message.is_deleted_for_everyone ? (
+                          <div className="deleted-message"><Trash2 aria-hidden="true" /><span>{message.mine ? "You deleted this message" : "This message was deleted"}</span></div>
+                        ) : (
+                          <>
+                            {message.reply ? (
+                              <div className="message-bubble message-bubble-with-reply">
+                                <button className="message-reply" onClick={() => scrollToMessage(message.reply.id)} title="Jump to replied message">
+                                  <strong>{message.reply.sender}</strong>
+                                  <span>{message.reply.text || (message.reply.view_once ? "View-once media" : "Attachment")}</span>
+                                </button>
+                                {message.locked
+                                  ? <div className="locked-message-bubble"><LockKeyhole aria-hidden="true" /><span>This message is locked</span></div>
+                                  : message.text && <div className="message-reply-text">{message.text}</div>}
+                              </div>
+                            ) : message.locked
+                              ? <div className="locked-message-bubble"><LockKeyhole aria-hidden="true" /><span>This message is locked</span></div>
+                              : message.text && <div className="message-bubble">{message.text}</div>}
+                            {!message.locked && message.view_once && <div className="view-once-card">
+                              <span className="view-once-icon">{message.view_once_media_type === "video" ? <Video aria-hidden="true" /> : <Image aria-hidden="true" />}</span>
+                              <span className="view-once-copy"><strong>View-once {message.view_once_media_type}</strong><small>{message.mine ? "Sent to this chat" : message.view_once_opened ? "Already opened" : "Disappears after you open it"}</small></span>
+                              {!message.mine && message.view_once_available && <button className="view-once-open" onClick={() => openViewOnce(message.id)}><Eye aria-hidden="true" />Open</button>}
+                            </div>}
+                            {!message.locked && !message.view_once && message.attachment && (message.is_voice_note
+                              ? <a className="message-attachment audio" href={message.attachment}><audio controls src={message.attachment} /></a>
+                              : VIEW_ONCE_MEDIA_TYPES.has(message.attachment_content_type)
+                                ? message.attachment_content_type.startsWith("video/")
+                                  ? <video className="message-media-video" controls preload="metadata" src={message.attachment} />
+                                  : <button type="button" className="message-media-image" onClick={() => setImagePreview({ src: message.attachment, alt: message.attachment_name || "Image attachment" })} aria-label={`Preview ${message.attachment_name || "image attachment"}`}><img src={message.attachment} alt="" loading="lazy" decoding="async" /></button>
+                                : isPdfAttachment(message)
+                                  ? <div className="message-attachment pdf-attachment">
+                                    <div className="document-card-content">
+                                      <File aria-hidden="true" />
+                                      <div className="docx-attachment-details">
+                                        <strong>{message.attachment_name || "PDF document"}</strong>
+                                        {message.attachment_preview
+                                          ? <p>{message.attachment_preview}</p>
+                                          : <iframe
+                                            className="pdf-page-preview"
+                                            src={`${message.attachment}#page=1&toolbar=0&navpanes=0&scrollbar=0`}
+                                            title={`First page preview of ${message.attachment_name || "PDF document"}`}
+                                            loading="lazy"
+                                            tabIndex="-1"
+                                            aria-hidden="true"
+                                          />}
+                                      </div>
+                                    </div>
+                                    <div className="document-actions">
+                                      <button type="button" className="document-open" onClick={() => setDocumentPreview({ url: message.attachment, name: message.attachment_name || "PDF document", type: "pdf" })}><Eye aria-hidden="true" />Preview</button>
+                                      <a className="document-download" href={`${message.attachment}?download=1`} aria-label={`Download ${message.attachment_name || "PDF document"}`}><Download aria-hidden="true" />Download</a>
+                                    </div>
+                                  </div>
+                                  : isDocxAttachment(message)
+                                  ? <div className="message-attachment docx-attachment">
+                                    <div className="document-card-content">
+                                      <File aria-hidden="true" />
+                                      <div className="docx-attachment-details">
+                                        <strong>{message.attachment_name || "Document"}</strong>
+                                        <p>{message.attachment_preview || "No text preview available."}</p>
+                                      </div>
+                                    </div>
+                                    <div className="document-actions">
+                                      <button type="button" className="document-open" onClick={() => setDocumentPreview({ url: message.attachment, name: message.attachment_name || "Document", type: "docx" })}><Eye aria-hidden="true" />Preview</button>
+                                      <a className="document-download" href={`${message.attachment}?download=1`} aria-label={`Download ${message.attachment_name || "document"}`}><Download aria-hidden="true" />Download</a>
+                                    </div>
+                                  </div>
+                                  : INLINE_DOCUMENT_TYPES.has(message.attachment_content_type)
+                                  ? <div className="message-attachment document-attachment">
+                                    <File aria-hidden="true" />
+                                    <span>{message.attachment_name || "Document"}</span>
+                                    <button type="button" className="document-open" onClick={() => setDocumentPreview({ url: message.attachment, name: message.attachment_name || "Document", type: "text" })}><Eye aria-hidden="true" />View</button>
+                                    <a className="document-download" href={`${message.attachment}?download=1`} aria-label={`Download ${message.attachment_name || "document"}`}><Download aria-hidden="true" /></a>
+                                  </div>
+                                  : <a className="message-attachment" href={message.attachment}><Download aria-hidden="true" />{message.attachment_name || "Download attachment"}</a>)}
+                            {message.reactions.length > 0 && <div className="message-reactions">{message.reactions.map((reaction) => <button className={`reaction-chip ${reaction.mine ? "mine" : ""}`} key={reaction.emoji} onClick={() => toggleReaction(message.id, reaction.emoji)}>{reaction.emoji} {reaction.count}</button>)}</div>}
+                          </>
+                        )}
+                        {message.mine && message.seen_by > 0 && <span className="seen-indicator">Seen</span>}
+                        {!message.is_deleted_for_everyone && <div className="message-actions">
+                          <button className="message-action" onClick={() => setReply(message)}><Reply aria-hidden="true" />Reply</button>
+                          <button className="message-action lock-action" onClick={() => toggleMessageLock(message.id)}>{message.locked ? <Eye aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}{message.locked ? "Unlock" : "Lock"}</button>
+                          <div className="reaction-picker">{REACTIONS.map((emoji) => <button className="message-action" key={emoji} aria-label={`React ${emoji}`} onClick={() => toggleReaction(message.id, emoji)}>{emoji}</button>)}</div>
+                          <button className="message-action delete-action" onClick={() => setDeletePrompt({ id: message.id, mine: message.mine })} aria-label="Delete message"><Trash2 aria-hidden="true" />Delete</button>
+                        </div>}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </div>
+              <div className="composer-wrap">
+                {reply && <div className="reply-preview"><Reply aria-hidden="true" /><div><strong>Replying to {reply.mine ? "your message" : reply.sender.name}</strong><p>{reply.text || (reply.view_once ? "View-once media" : "Attachment")}</p></div><button className="icon-button" onClick={() => setReply(null)} aria-label="Cancel reply"><X aria-hidden="true" /></button></div>}
+                {(file || voiceBlob) && <div className={`file-preview ${filePreviewUrl ? "has-media-preview" : ""}`}>
+                  {filePreviewUrl && (filePreviewIsVideo
+                    ? <video className="file-preview-media" src={filePreviewUrl} controls muted playsInline />
+                    : <img className="file-preview-media" src={filePreviewUrl} alt={`Preview of ${file.name}`} />)}
+                  {voiceBlob ? <Mic aria-hidden="true" /> : <File aria-hidden="true" />}
+                  <span>{voiceBlob ? "Voice note ready to send" : file.name}</span>
+                  {file && <label className="view-once-toggle" title={viewOnceEligible ? "This photo or video can be opened once per recipient" : "View once supports photos and videos only"}><input type="checkbox" checked={viewOnce} disabled={!viewOnceEligible} onChange={(event) => setViewOnce(event.target.checked)} /><Eye aria-hidden="true" /><span>View once</span></label>}
+                  {file && (filePreviewIsPdf || filePreviewIsDocx) && <button type="button" className="file-preview-action" disabled={!filePreviewUrl} onClick={() => setDocumentPreview({
+                    url: filePreviewUrl,
+                    name: file.name,
+                    type: filePreviewIsDocx ? "docx" : "pdf",
+                    file: filePreviewIsDocx ? file : undefined,
+                  })}><Eye aria-hidden="true" />Preview</button>}
+                  <button onClick={() => { setFile(null); setViewOnce(false); setVoiceBlob(null); if (fileInput.current) fileInput.current.value = ""; }} aria-label="Remove attachment"><X aria-hidden="true" /></button>
+                </div>}
+                <form className="composer" onSubmit={sendMessage}>
+                  <input ref={fileInput} type="file" hidden onChange={selectAttachment} />
+                  <button type="button" className="composer-action" onClick={() => fileInput.current.click()} aria-label="Attach a file" title="Attach a file"><Paperclip aria-hidden="true" /></button>
+                  <div className="emoji-picker-container" ref={emojiPickerRef}>
+                    <button type="button" className="composer-action" onClick={() => setEmojiPickerOpen((open) => !open)} aria-label="Choose emoji" title="Choose emoji" aria-expanded={emojiPickerOpen}><Smile aria-hidden="true" /></button>
+                    {emojiPickerOpen && <div className="emoji-picker-popover" role="dialog" aria-label="Emoji picker">
+                      <Suspense fallback={<div className="emoji-picker-loading" role="status">Loading emojis...</div>}>
+                        <EmojiPicker
+                          className="crushchat-emoji-picker"
+                          width="100%"
+                          height="min(360px, calc(100vh - 160px))"
+                          searchPlaceholder="Search emojis by mood or situation..."
+                          previewConfig={{ showPreview: false }}
+                          onEmojiClick={(emojiData) => insertEmoji(emojiData.emoji)}
+                        />
+                      </Suspense>
+                    </div>}
+                  </div>
+                  <textarea ref={textarea} rows="1" value={messageText} onChange={(event) => { setMessageText(event.target.value); event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 120)}px`; }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); } }} placeholder={file ? "Add a message with this file..." : "Write something nice..."} aria-label="Message" />
+                  <div className="composer-tools"><button type="button" className="composer-action" onClick={toggleRecording} aria-label={recording ? "Stop recording" : "Record a voice note"} title={recording ? "Stop recording" : "Record a voice note"}>{recording ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}</button><button className="send-button" type="submit" disabled={busy} aria-label="Send message" title="Send message"><Send aria-hidden="true" /></button></div>
+                </form>
+                <div className="composer-hint">Press <kbd>Enter</kbd> to send <span>·</span> <kbd>Shift + Enter</kbd> for a new line</div>
+              </div>
+            </section>
+          )}
+          </>
+          )}
+        </section>
+      </main>
+
+      <dialog className="modal" ref={newChatDialog}>
+        <form method="dialog" className="modal-close-row"><button className="icon-button" aria-label="Close"><X aria-hidden="true" /></button></form>
+        <div className="modal-icon"><MessageSquare aria-hidden="true" /></div><p className="eyebrow">Make someone's day</p><h2>Start a conversation</h2><p className="modal-copy">Find a person by their username and say hello.</p>
+        <label className="modal-search"><span><Search aria-hidden="true" /></span><input type="search" value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} placeholder="Search people..." /></label>
+        <div className="people-list">
+          {visiblePeople.length ? visiblePeople.map((person) => <button className="person-option" key={person.id} onClick={() => startDirect(person.username)}><span className="avatar person-avatar">{person.initials}</span><span className="person-info"><strong>{person.name}</strong><span>@{person.username}</span></span><ArrowRight className="person-arrow" aria-hidden="true" /></button>) : <div className="people-empty">{people.length ? "No people found. Try another name." : "No other people yet—invite them to create an account."}</div>}
+        </div>
+        <button className="secondary-button group-open" onClick={() => { newChatDialog.current.close(); groupDialog.current.showModal(); }}><Plus aria-hidden="true" />Create a group instead</button>
+      </dialog>
+
+      <dialog className="modal group-modal" ref={groupDialog}>
+        <form method="dialog" className="modal-close-row"><button className="icon-button" aria-label="Close"><X aria-hidden="true" /></button></form>
+        <div className="modal-icon"><UsersRound aria-hidden="true" /></div><p className="eyebrow">Better together</p><h2>Create a group</h2><p className="modal-copy">Give your group a name, then pick your people.</p>
+        <form onSubmit={createGroup}><label className="field-label" htmlFor="group-name">Group name</label><input className="text-field" id="group-name" name="name" maxLength="100" placeholder="Sunday catch-up" required /><label className="field-label people-label">Add people</label>
+          <div className="people-list group-people-list">{people.length ? people.map((person) => <label className="group-person" key={person.id}><input type="checkbox" name="members" value={person.username} /><span className="avatar person-avatar">{person.initials}</span><span className="person-info"><strong>{person.name}</strong><span>@{person.username}</span></span></label>) : <div className="people-empty">Create another account first to add group members.</div>}</div>
+          <button className="primary-button group-submit" type="submit">Create group <ArrowRight aria-hidden="true" /></button>
+        </form>
+      </dialog>
+      {viewOnceViewer && <div className="view-once-backdrop" onContextMenu={(event) => event.preventDefault()} onDragStart={(event) => event.preventDefault()}>
+        <section className="view-once-panel" role="dialog" aria-modal="true" aria-labelledby="view-once-title">
+          <button className="icon-button view-once-close" onClick={() => setViewOnceViewer(null)} aria-label="Close view-once media"><X aria-hidden="true" /></button>
+          <p className="view-once-title" id="view-once-title">View-once media</p>
+          <p className="view-once-note">This media is removed from your chat after viewing. Screenshots and screen recording cannot be blocked by this browser.</p>
+          {viewOnceViewer.type.startsWith("video/")
+            ? <video className="view-once-media" src={viewOnceViewer.url} controls autoPlay playsInline onContextMenu={(event) => event.preventDefault()} />
+            : <img className="view-once-media" src={viewOnceViewer.url} alt="View-once attachment" draggable="false" />}
+        </section>
+      </div>}
+      {imagePreview && <div className="image-preview-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setImagePreview(null); }}>
+        <section className="image-preview-panel" role="dialog" aria-modal="true" aria-label="Image preview">
+          <button className="icon-button image-preview-close" onClick={() => setImagePreview(null)} aria-label="Close image preview" autoFocus><X aria-hidden="true" /></button>
+          <img className="image-preview-media" src={imagePreview.src} alt={imagePreview.alt} />
+        </section>
+      </div>}
+      {documentPreview && <div className="document-preview-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setDocumentPreview(null); }}>
+        <section className="document-preview-panel" role="dialog" aria-modal="true" aria-label={`Document preview: ${documentPreview.name}`}>
+          <header className="document-preview-header">
+            <strong title={documentPreview.name}>{documentPreview.name}</strong>
+            <a className="document-preview-download" href={`${documentPreview.url}?download=1`} aria-label={`Download ${documentPreview.name}`}><Download aria-hidden="true" />Download</a>
+            <button className="icon-button document-preview-close" onClick={() => setDocumentPreview(null)} aria-label="Close document preview" autoFocus><X aria-hidden="true" /></button>
+          </header>
+          {documentPreview.type === "docx"
+            ? <div className="document-preview-body">
+              {documentPreviewLoading && <p className="document-preview-status" role="status">Preparing document preview...</p>}
+              {documentPreviewError && <p className="document-preview-error" role="alert">{documentPreviewError}</p>}
+              <div className="document-preview-docx" ref={documentPreviewContent} />
+            </div>
+            : <iframe className="document-preview-frame" src={documentPreview.url} title={documentPreview.name} />}
+        </section>
+      </div>}
+      {deletePrompt && <div className="message-action-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDeletePrompt(null); }}>
+        <section className="message-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-message-title">
+          <button className="icon-button message-delete-close" onClick={() => setDeletePrompt(null)} aria-label="Cancel delete"><X aria-hidden="true" /></button>
+          <h2 id="delete-message-title">Delete message?</h2>
+          <p>Delete it just for you, or remove it for everyone in this {active?.is_group ? "group" : "chat"}.</p>
+          <div className="delete-options">
+            <button onClick={() => confirmDeleteMessage("me")}><Trash2 aria-hidden="true" />Delete for me</button>
+            {deletePrompt.mine && <button className="delete-everyone-option" onClick={() => confirmDeleteMessage("everyone")}><Trash2 aria-hidden="true" />Delete for everyone</button>}
+          </div>
+        </section>
+      </div>}
+      <div className={`toast ${toast ? "show" : ""}`} role="status" aria-live="polite">{toast}</div>
+    </>
+  );
+}

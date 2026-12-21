@@ -1,0 +1,63 @@
+from django.contrib.auth import views as auth_views
+from django.urls import path
+
+from . import views
+
+
+urlpatterns = [
+    path("", views.home, name="home"),
+    path("signup/", views.signup, name="signup"),
+    path("login/", views.ReactivatingLoginView.as_view(template_name="auth.html"), name="login"),
+    path("logout/", auth_views.LogoutView.as_view(), name="logout"),
+    path("api/users/", views.users, name="api-users"),
+    path("api/session/", views.session, name="api-session"),
+    path("api/settings/", views.settings, name="api-settings"),
+    path("api/settings/update/", views.update_settings, name="api-settings-update"),
+    path("api/settings/avatar/", views.update_avatar, name="api-settings-avatar"),
+    path("api/settings/username/", views.change_username, name="api-change-username"),
+    path("api/settings/password/", views.change_password, name="api-change-password"),
+    path("api/account/close/", views.close_account, name="api-close-account"),
+    path("api/account/delete/", views.delete_account, name="api-delete-account"),
+    path("api/app/lock/", views.lock_app, name="api-lock-app"),
+    path("api/app/unlock/", views.unlock_app, name="api-unlock-app"),
+    path("api/conversations/read-all/", views.mark_all_read, name="api-mark-all-read"),
+    path("api/locked-messages/", views.locked_messages, name="api-locked-messages"),
+    path("api/conversations/", views.conversations, name="api-conversations"),
+    path("api/conversations/direct/", views.create_direct, name="api-create-direct"),
+    path("api/conversations/group/", views.create_group, name="api-create-group"),
+    path(
+        "api/conversations/<int:conversation_id>/messages/",
+        views.messages,
+        name="api-messages",
+    ),
+    path(
+        "api/conversations/<int:conversation_id>/messages/send/",
+        views.send_message,
+        name="api-send-message",
+    ),
+    path(
+        "api/messages/<int:message_id>/react/",
+        views.react,
+        name="api-react",
+    ),
+    path(
+        "api/messages/<int:message_id>/delete/",
+        views.delete_message,
+        name="api-delete-message",
+    ),
+    path(
+        "api/messages/<int:message_id>/view-once/",
+        views.view_once_attachment,
+        name="api-view-once-attachment",
+    ),
+    path(
+        "api/messages/<int:message_id>/lock/",
+        views.toggle_message_lock,
+        name="api-toggle-message-lock",
+    ),
+    path(
+        "api/messages/<int:message_id>/attachment/",
+        views.attachment,
+        name="api-attachment",
+    ),
+]

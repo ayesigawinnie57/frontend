@@ -1,0 +1,9 @@
+.git
+**/__pycache__
+**/*.py[cod]
+**/.env
+**/node_modules
+Backend/db.sqlite3
+Backend/media
+Backend/static/chat/build
+Backend/staticfiles

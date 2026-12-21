@@ -1,0 +1,133 @@
+from django.conf import settings
+from django.db import models
+
+
+class Conversation(models.Model):
+    name = models.CharField(max_length=100, blank=True)
+    is_group = models.BooleanField(default=False)
+    members = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name="conversations")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+
+    def __str__(self):
+        return self.name or f"Conversation {self.pk}"
+
+
+class UserPreferences(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="preferences"
+    )
+    display_name = models.CharField(max_length=150, blank=True)
+    avatar = models.FileField(upload_to="profile_photos/%Y/%m/", blank=True)
+    is_discoverable = models.BooleanField(default=True)
+    read_receipts = models.BooleanField(default=True)
+    is_closed = models.BooleanField(default=False)
+
+
+class Message(models.Model):
+    conversation = models.ForeignKey(
+        Conversation, on_delete=models.CASCADE, related_name="messages"
+    )
+    sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sent_messages"
+    )
+    text = models.TextField(blank=True)
+    reply_to = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="replies"
+    )
+    attachment = models.FileField(upload_to="chat_uploads/%Y/%m/", blank=True)
+    attachment_name = models.CharField(max_length=255, blank=True)
+    attachment_content_type = models.CharField(max_length=100, blank=True)
+    attachment_preview = models.TextField(blank=True)
+    is_voice_note = models.BooleanField(default=False)
+    is_view_once = models.BooleanField(default=False)
+    is_deleted_for_everyone = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"{self.sender} · {self.created_at:%Y-%m-%d %H:%M}"
+
+
+class Reaction(models.Model):
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="reactions")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    emoji = models.CharField(max_length=16)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "user", "emoji"], name="unique_message_user_reaction"
+            )
+        ]
+
+
+class ConversationRead(models.Model):
+    conversation = models.ForeignKey(
+        Conversation, on_delete=models.CASCADE, related_name="read_states"
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="conversation_reads"
+    )
+    last_read_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["conversation", "user"], name="unique_conversation_read_state"
+            )
+        ]
+
+
+class LockedMessage(models.Model):
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="locks")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="locked_messages"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "user"], name="unique_locked_message_per_user"
+            )
+        ]
+
+
+class MessageHiddenForUser(models.Model):
+    message = models.ForeignKey(
+        Message, on_delete=models.CASCADE, related_name="hidden_for_users"
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="hidden_messages"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "user"], name="unique_hidden_message_per_user"
+            )
+        ]
+
+
+class MessageViewedBy(models.Model):
+    message = models.ForeignKey(
+        Message, on_delete=models.CASCADE, related_name="view_records"
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="viewed_messages"
+    )
+    viewed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "user"], name="unique_view_once_per_user"
+            )
+        ]

@@ -1,0 +1,10 @@
+**/__pycache__/
+*.py[cod]
+Backend/db.sqlite3
+Backend/media/
+Backend/staticfiles/
+Backend/.env
+.venv/
+venv/
+frontend/node_modules/
+Backend/static/chat/build/
