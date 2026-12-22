@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from cloudinary_storage.storage import MediaCloudinaryStorage
 from pypdf import PdfWriter
@@ -99,6 +99,84 @@ class ChatApiTests(TestCase):
         self.bob = user_model.objects.create_user(username="bob", password="StrongPass123!")
         self.carol = user_model.objects.create_user(username="carol", password="StrongPass123!")
         self.client.force_login(self.alice)
+
+    def test_token_auth_supports_cors_csrf_and_refresh_rotation(self):
+        client = Client(enforce_csrf_checks=True)
+        origin = "https://ayesigawinnie57.github.io"
+        response = client.options(
+            "/api/auth/login/",
+            HTTP_ORIGIN=origin,
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS="authorization,content-type",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Access-Control-Allow-Origin"], origin)
+
+        response = client.get("/api/users/", HTTP_ORIGIN=origin)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["error"], "Authentication required.")
+
+        response = client.post(
+            "/api/auth/login/",
+            data='{"username":"alice","password":"StrongPass123!"}',
+            content_type="application/json",
+            HTTP_ORIGIN=origin,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Access-Control-Allow-Origin"], origin)
+        tokens = response.json()
+
+        response = client.post(
+            "/api/settings/update/",
+            data='{"name":"Alice from Pages"}',
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {tokens['access']}",
+            HTTP_ORIGIN=origin,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["profile"]["name"], "Alice from Pages")
+
+        response = client.post(
+            "/api/auth/refresh/",
+            data=f'{{"refresh":"{tokens["refresh"]}"}}',
+            content_type="application/json",
+            HTTP_ORIGIN=origin,
+        )
+        self.assertEqual(response.status_code, 200)
+        refreshed_tokens = response.json()
+        self.assertNotEqual(refreshed_tokens["refresh"], tokens["refresh"])
+
+        response = client.post(
+            "/api/auth/refresh/",
+            data=f'{{"refresh":"{tokens["refresh"]}"}}',
+            content_type="application/json",
+            HTTP_ORIGIN=origin,
+        )
+        self.assertEqual(response.status_code, 401)
+
+        response = client.post(
+            "/api/auth/logout/",
+            data=f'{{"refresh":"{refreshed_tokens["refresh"]}"}}',
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {refreshed_tokens['access']}",
+            HTTP_ORIGIN=origin,
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_token_signup_creates_user_and_returns_tokens(self):
+        response = Client(enforce_csrf_checks=True).post(
+            "/api/auth/signup/",
+            data='{"username":"new-user","password1":"StrongPass123!","password2":"StrongPass123!"}',
+            content_type="application/json",
+            HTTP_ORIGIN="https://ayesigawinnie57.github.io",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["user"]["username"], "new-user")
+        self.assertTrue(response.json()["access"])
+        self.assertTrue(response.json()["refresh"])
+        self.assertTrue(
+            UserPreferences.objects.filter(user__username="new-user").exists()
+        )
 
     def test_direct_conversation_is_reused_and_self_chat_is_rejected(self):
         endpoint = "/api/conversations/direct/"

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Camera, UserRound } from "lucide-react";
+import { apiUrl } from "./api.js";
 
 export default function ProfilePage({ settings, onUpdateSettings, onUploadPhoto }) {
   const [name, setName] = useState(settings.profile.name);
@@ -54,7 +55,7 @@ export default function ProfilePage({ settings, onUpdateSettings, onUploadPhoto 
           <div className="profile-photo-row">
             <div className="profile-photo">
               {settings.profile.avatar_url
-                ? <img src={settings.profile.avatar_url} alt="Your profile" />
+                ? <img src={apiUrl(settings.profile.avatar_url)} alt="Your profile" />
                 : <span>{name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "?"}</span>}
             </div>
             <div className="profile-photo-actions">

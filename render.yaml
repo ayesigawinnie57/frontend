@@ -1,9 +1,11 @@
 services:
   - type: web
-    name: crushchat
-    runtime: docker
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
+    name: frontend
+    runtime: python
+    rootDir: Backend
+    buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput
+    startCommand: python manage.py migrate --noinput && gunicorn wsgi:application --bind 0.0.0.0:$PORT
+    healthCheckPath: /api/session/
     envVars:
       - key: DJANGO_DEBUG
         value: "0"
@@ -11,3 +13,5 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://ayesigawinnie57.github.io

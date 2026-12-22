@@ -131,6 +131,7 @@ button { cursor: pointer; }
 .message-reply span { display: -webkit-box; overflow: hidden; color: #667781; font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .message-reply-text { padding: 0 4px 2px; color: inherit; font-size: inherit; line-height: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-attachment { display: flex; align-items: center; gap: 8px; margin-top: 7px; padding: 8px 10px; border: 1px solid #eeeaf6; border-radius: 10px; background: #fff; color: #575160; font-size: 10px; text-decoration: none; }
+button.message-attachment { width: 100%; text-align: left; font: inherit; cursor: pointer; }
 .mine .message-attachment { border-color: #ffffff55; }
 .message-attachment:hover { color: var(--purple); }
 .message-attachment.audio { min-width: 205px; }
@@ -238,6 +239,8 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
 .auth-switch { margin: 17px 0 0; color: #96929e; font-size: 10px; text-align: center; }
 .auth-switch a { color: var(--purple); font-weight: 700; text-decoration: none; }
 .auth-switch a:hover { text-decoration: underline; }
+.auth-switch button { padding: 0; border: 0; background: none; color: var(--purple); font: inherit; font-weight: 700; cursor: pointer; }
+.auth-switch button:hover { text-decoration: underline; }
 .form-errors { margin: 6px 0; color: #c35a52; font-size: 10px; }
 .form-errors ul { margin: 4px 0; padding-left: 17px; }
 
@@ -575,6 +578,7 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
 .document-preview-header { display: flex; min-height: 48px; align-items: center; gap: 10px; padding: 7px 10px 7px 14px; background: #17211c; color: #fff; }
 .document-preview-header strong { min-width: 0; flex: 1; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .document-preview-download { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; padding: 7px 9px; border-radius: 8px; background: #ffffff19; color: #fff; font-size: 11px; text-decoration: none; }
+.document-preview-download { border: 0; font: inherit; cursor: pointer; }
 .document-preview-download > svg { width: 15px; height: 15px; }
 .document-preview-close { flex: 0 0 auto; color: #fff; }
 .document-preview-frame { width: 100%; min-height: 0; flex: 1; border: 0; background: #fff; }

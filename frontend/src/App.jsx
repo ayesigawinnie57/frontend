@@ -34,6 +34,8 @@ import {
 import LockedMessagesPage from "./LockedMessagesPage.jsx";
 import ProfilePage from "./ProfilePage.jsx";
 import SettingsPage from "./SettingsPage.jsx";
+import ProtectedAsset from "./ProtectedAsset.jsx";
+import { apiFetch, apiUrl, authenticate, clearTokens, logoutApi } from "./api.js";
 
 const EmojiPicker = lazy(() => import("emoji-picker-react"));
 const REACTIONS = ["❤️", "👍", "😂", "😮", "✨"];
@@ -110,7 +112,7 @@ function shortTime(iso) {
     : date.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-function AppLockScreen({ onUnlock, csrfToken }) {
+function AppLockScreen({ onUnlock, onSignOut }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -142,7 +144,7 @@ function AppLockScreen({ onUnlock, csrfToken }) {
           {error && <p className="form-errors" role="alert">{error}</p>}
           <button className="primary-button auth-submit" type="submit" disabled={busy}>Unlock app <ArrowRight aria-hidden="true" /></button>
         </form>
-        <form method="post" action="/logout/"><input type="hidden" name="csrfmiddlewaretoken" value={csrfToken} /><button className="logout-button lock-signout" type="submit"><LogOut aria-hidden="true" />Sign out instead</button></form>
+        <button className="logout-button lock-signout" type="button" onClick={onSignOut}><LogOut aria-hidden="true" />Sign out instead</button>
       </section>
     </main>
   );
@@ -150,12 +152,17 @@ function AppLockScreen({ onUnlock, csrfToken }) {
 
 export default function App() {
   const root = document.getElementById("root");
-  const [csrfToken, setCsrfToken] = useState(document.querySelector("[name=csrfmiddlewaretoken]")?.value || "");
   const [currentUser, setCurrentUser] = useState(root.dataset.currentUser ? {
     username: root.dataset.currentUser,
     name: root.dataset.currentName,
   } : null);
   const [sessionLoaded, setSessionLoaded] = useState(Boolean(root.dataset.currentUser));
+  const [authMode, setAuthMode] = useState("login");
+  const [authUsername, setAuthUsername] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authPasswordConfirm, setAuthPasswordConfirm] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
   const [conversations, setConversations] = useState([]);
   const [people, setPeople] = useState([]);
   const [active, setActive] = useState(null);
@@ -222,10 +229,7 @@ export default function App() {
   }, [file, filePreviewIsImage, filePreviewIsVideo, filePreviewIsPdf, filePreviewIsDocx]);
 
   async function request(url, options = {}) {
-    const response = await fetch(url, {
-      ...options,
-      headers: { "X-CSRFToken": csrfToken, ...(options.headers || {}) },
-    });
+    const response = await apiFetch(url, options);
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "Something went wrong. Please try again.");
     return data;
@@ -255,17 +259,78 @@ export default function App() {
   useEffect(() => {
     request("/api/session/")
       .then(async (session) => {
-        setCsrfToken(session.csrf_token);
+        const locked = session.locked || localStorage.getItem("crushchat:locked") === "true";
         setCurrentUser(session.user);
-        setAppLocked(session.locked);
+        setAppLocked(locked);
         setSessionLoaded(true);
-        if (session.user && !session.locked) await loadAppData();
+        if (session.user && !locked) await loadAppData();
       })
       .catch((error) => {
         setSessionLoaded(true);
         notify(error.message);
       });
   }, []);
+
+  async function submitAuthentication(event) {
+    event.preventDefault();
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      const result = await authenticate(
+        authMode === "signup" ? "/api/auth/signup/" : "/api/auth/login/",
+        authMode === "signup"
+          ? {
+              username: authUsername,
+              password1: authPassword,
+              password2: authPasswordConfirm,
+            }
+          : { username: authUsername, password: authPassword },
+      );
+      setCurrentUser(result.user);
+      setAppLocked(false);
+      localStorage.removeItem("crushchat:locked");
+      await loadAppData();
+    } catch (error) {
+      setAuthError(error.message);
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function signOut() {
+    try {
+      await logoutApi();
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      clearAuthState();
+    }
+  }
+
+  function clearAuthState() {
+    clearTokens();
+    localStorage.removeItem("crushchat:locked");
+    setCurrentUser(null);
+    setAppLocked(false);
+    setConversations([]);
+    setPeople([]);
+    setMessages([]);
+  }
+
+  async function downloadAttachment(url, name) {
+    try {
+      const response = await apiFetch(`${url}?download=1`);
+      if (!response.ok) throw new Error("Could not download this attachment.");
+      const objectUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = name;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (error) {
+      notify(error.message);
+    }
+  }
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -399,7 +464,7 @@ export default function App() {
         if (documentPreview.file) {
           content = await documentPreview.file.arrayBuffer();
         } else {
-          const response = await fetch(documentPreview.url);
+          const response = await apiFetch(documentPreview.url);
           if (!response.ok) throw new Error("Could not load this document.");
           content = await response.arrayBuffer();
         }
@@ -628,9 +693,8 @@ export default function App() {
 
   async function openViewOnce(messageId) {
     try {
-      const response = await fetch(`/api/messages/${messageId}/view-once/`, {
+      const response = await apiFetch(`/api/messages/${messageId}/view-once/`, {
         method: "POST",
-        headers: { "X-CSRFToken": csrfToken },
       });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
@@ -761,6 +825,7 @@ export default function App() {
     setMenuOpen(false);
     try {
       await request("/api/app/lock/", { method: "POST" });
+      localStorage.setItem("crushchat:locked", "true");
       setAppLocked(true);
     } catch (error) {
       notify(error.message);
@@ -773,6 +838,7 @@ export default function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ password }),
     });
+    localStorage.removeItem("crushchat:locked");
     setAppLocked(false);
     await loadAppData();
   }
@@ -804,7 +870,7 @@ export default function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ password }),
     });
-    window.location.assign("/login/");
+    clearAuthState();
   }
 
   async function deleteAccount(data) {
@@ -813,7 +879,7 @@ export default function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
-    window.location.assign("/login/");
+    clearAuthState();
   }
 
   async function unlockMessage(messageId) {
@@ -931,44 +997,63 @@ export default function App() {
   }
 
   if (!sessionLoaded) {
-    return <main className="auth-page"><section className="auth-card"><a className="brand auth-brand" href="/"><span className="brand-mark">c</span><span>crush<span className="brand-light">chat</span></span></a><p className="auth-copy">Connecting to your conversations...</p></section></main>;
+    return <main className="auth-page"><section className="auth-card"><a className="brand auth-brand" href={import.meta.env.BASE_URL}><span className="brand-mark">c</span><span>crush<span className="brand-light">chat</span></span></a><p className="auth-copy">Connecting to your conversations...</p></section></main>;
   }
 
   if (!currentUser) {
+    const isSignup = authMode === "signup";
     return (
       <main className="auth-page">
         <section className="auth-card">
-          <a className="brand auth-brand" href="/"><span className="brand-mark">c</span><span>crush<span className="brand-light">chat</span></span></a>
+          <a className="brand auth-brand" href={window.location.pathname}><span className="brand-mark">c</span><span>crush<span className="brand-light">chat</span></span></a>
           <div className="auth-art" aria-hidden="true"><Heart /><Sparkles /><Sparkles /></div>
-          <p className="eyebrow">A little closer, every day</p>
-          <h1>Welcome to<br /><em>CrushChat.</em></h1>
-          <p className="auth-copy">Sign in or create an account to find your people.</p>
-          <a className="primary-button auth-submit" href="/login/">Sign in <ArrowRight aria-hidden="true" /></a>
-          <p className="auth-switch">New around here? <a href="/signup/">Create an account</a></p>
+          <p className="eyebrow">{isSignup ? "Your people are waiting" : "A little closer, every day"}</p>
+          <h1>{isSignup ? <>Find your people.<br /><em>Stay close.</em></> : <>Welcome back.<br /><em>We saved you a seat.</em></>}</h1>
+          <p className="auth-copy">{isSignup ? "Create your account and start sharing the little things." : "Sign in and pick up right where you left off."}</p>
+          <form className="auth-form" onSubmit={submitAuthentication}>
+            <label className="field-label" htmlFor="auth-username">Username</label>
+            <input id="auth-username" autoComplete="username" value={authUsername} onChange={(event) => setAuthUsername(event.target.value)} required />
+            <label className="field-label" htmlFor="auth-password">Password</label>
+            <input id="auth-password" type="password" autoComplete={isSignup ? "new-password" : "current-password"} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} required />
+            {isSignup && <>
+              <label className="field-label" htmlFor="auth-password-confirm">Confirm password</label>
+              <input id="auth-password-confirm" type="password" autoComplete="new-password" value={authPasswordConfirm} onChange={(event) => setAuthPasswordConfirm(event.target.value)} required />
+            </>}
+            {authError && <div className="form-errors" role="alert">{authError}</div>}
+            <button className="primary-button auth-submit" type="submit" disabled={authBusy}>
+              {authBusy ? "Please wait..." : isSignup ? "Create your account" : "Sign in"}
+              <ArrowRight aria-hidden="true" />
+            </button>
+          </form>
+          <p className="auth-switch">
+            {isSignup
+              ? <>Already one of us? <button type="button" onClick={() => { setAuthMode("login"); setAuthError(""); }}>Sign in</button></>
+              : <>New around here? <button type="button" onClick={() => { setAuthMode("signup"); setAuthError(""); }}>Create an account</button></>}
+          </p>
         </section>
       </main>
     );
   }
 
   if (appLocked) {
-    return <AppLockScreen onUnlock={unlockApp} csrfToken={csrfToken} />;
+    return <AppLockScreen onUnlock={unlockApp} onSignOut={signOut} />;
   }
 
   return (
     <>
       <main className={`app-shell ${mobilePane === "chat" ? "mobile-chat-open" : ""} ${page !== "chat" ? "mobile-page-open" : ""} ${active ? "has-active-conversation" : ""}`}>
         <nav className="desktop-rail" aria-label="Main navigation">
-          <a className="rail-brand" href="/" aria-label="CrushChat home">c</a>
+          <a className="rail-brand" href={import.meta.env.BASE_URL} aria-label="CrushChat home">c</a>
           <button className={`rail-button ${page === "chat" && filter === "all" ? "active" : ""}`} onClick={() => { setPage("chat"); setFilter("all"); }} aria-label="Chats" title="Chats"><MessageSquare aria-hidden="true" /></button>
           <button className={`rail-button ${page === "chat" && filter === "groups" ? "active" : ""}`} onClick={() => { setPage("chat"); showGroups(); }} aria-label="Groups" title="Groups"><UsersRound aria-hidden="true" /></button>
           <button className="rail-button rail-new" onClick={openNewChat} aria-label="New chat" title="New chat"><Plus aria-hidden="true" /></button>
           <button className={`rail-button ${page === "profile" ? "active" : ""}`} onClick={openProfile} aria-label="Profile and settings" title="Profile"><Settings aria-hidden="true" /></button>
           <span className="rail-spacer" />
-          <form method="post" action="/logout/"><input type="hidden" name="csrfmiddlewaretoken" value={csrfToken} /><button className="rail-avatar" type="submit" aria-label="Sign out">{currentUser.initials}</button></form>
+          <button className="rail-avatar" type="button" onClick={signOut} aria-label="Sign out">{currentUser.initials}</button>
         </nav>
         <aside className="sidebar">
           <div className="brand-row">
-            <a className="brand" href="/" aria-label="CrushChat home"><span className="brand-mark">c</span><span>crush<span className="brand-light">chat</span></span></a>
+            <a className="brand" href={import.meta.env.BASE_URL} aria-label="CrushChat home"><span className="brand-mark">c</span><span>crush<span className="brand-light">chat</span></span></a>
             <div className="brand-actions">
               <button className="icon-button camera-button" aria-label="Camera" title="Camera"><Camera aria-hidden="true" /></button>
               <button className="text-button desktop-create" onClick={openNewChat} aria-label="Start a new chat" title="Start a new chat"><Plus aria-hidden="true" /></button>
@@ -995,7 +1080,7 @@ export default function App() {
           </nav>
           <div className="sidebar-bottom">
             <div className="sidebar-note"><span className="note-spark"><Sparkles aria-hidden="true" /></span><span>Little moments make<br />the best conversations.</span></div>
-            <form method="post" action="/logout/"><input type="hidden" name="csrfmiddlewaretoken" value={csrfToken} /><button className="logout-button" type="submit"><LogOut aria-hidden="true" />Sign out</button></form>
+            <button className="logout-button" type="button" onClick={signOut}><LogOut aria-hidden="true" />Sign out</button>
           </div>
         </aside>
 
@@ -1010,7 +1095,7 @@ export default function App() {
           {page === "settings" && settingsData ? (
             <SettingsPage
               settings={settingsData}
-              inviteLink={`${window.location.origin}/signup/`}
+              inviteLink={`${window.location.origin}${window.location.pathname}`}
               onBack={() => setPage("chat")}
               onUpdateSettings={updateSettings}
               onChangeUsername={changeUsername}
@@ -1039,7 +1124,7 @@ export default function App() {
           <>
           <header className="topbar">
             <div className="breadcrumb">Your space <span>/</span> <b>{active?.title || "Messages"}</b></div>
-            <div className="topbar-right"><span className="secure-label"><ShieldCheck aria-hidden="true" /> A little more personal</span><div className="avatar avatar-small avatar-lilac">{currentUser.avatar_url && <img src={currentUser.avatar_url} alt="" />}<span>{currentUser.initials}</span></div></div>
+            <div className="topbar-right"><span className="secure-label"><ShieldCheck aria-hidden="true" /> A little more personal</span><div className="avatar avatar-small avatar-lilac">{currentUser.avatar_url && <img src={apiUrl(currentUser.avatar_url)} alt="" />}<span>{currentUser.initials}</span></div></div>
           </header>
 
           {!active ? (
@@ -1063,7 +1148,7 @@ export default function App() {
                   {messages.map((message) => (
                     <article id={`message-${message.id}`} className={`message-row ${message.mine ? "mine" : ""} ${active.is_group ? "group-message" : ""}`} key={message.id}>
                       {!message.mine && <span className="avatar message-avatar" title={message.sender.name} aria-label={`${message.sender.name}'s profile`}>
-                        {message.sender.avatar_url && <img src={message.sender.avatar_url} alt="" onError={(event) => { event.currentTarget.hidden = true; event.currentTarget.nextElementSibling.hidden = false; }} />}
+                        {message.sender.avatar_url && <img src={apiUrl(message.sender.avatar_url)} alt="" onError={(event) => { event.currentTarget.hidden = true; event.currentTarget.nextElementSibling.hidden = false; }} />}
                         <span hidden={Boolean(message.sender.avatar_url)}>{(message.sender.name?.trim()?.[0] || "?").toUpperCase()}</span>
                       </span>}
                       <div
@@ -1102,11 +1187,11 @@ export default function App() {
                               {!message.mine && message.view_once_available && <button className="view-once-open" onClick={() => openViewOnce(message.id)}><Eye aria-hidden="true" />Open</button>}
                             </div>}
                             {!message.locked && !message.view_once && message.attachment && (message.is_voice_note
-                              ? <a className="message-attachment audio" href={message.attachment}><audio controls src={message.attachment} /></a>
+                              ? <ProtectedAsset as="audio" className="message-attachment audio" src={message.attachment} controls />
                               : VIEW_ONCE_MEDIA_TYPES.has(message.attachment_content_type)
                                 ? message.attachment_content_type.startsWith("video/")
-                                  ? <video className="message-media-video" controls preload="metadata" src={message.attachment} />
-                                  : <button type="button" className="message-media-image" onClick={() => setImagePreview({ src: message.attachment, alt: message.attachment_name || "Image attachment" })} aria-label={`Preview ${message.attachment_name || "image attachment"}`}><img src={message.attachment} alt="" loading="lazy" decoding="async" /></button>
+                                  ? <ProtectedAsset as="video" className="message-media-video" controls preload="metadata" src={message.attachment} />
+                                  : <button type="button" className="message-media-image" onClick={() => setImagePreview({ src: message.attachment, alt: message.attachment_name || "Image attachment" })} aria-label={`Preview ${message.attachment_name || "image attachment"}`}><ProtectedAsset src={message.attachment} alt="" loading="lazy" decoding="async" /></button>
                                 : isPdfAttachment(message)
                                   ? <div className="message-attachment pdf-attachment">
                                     <div className="document-card-content">
@@ -1115,7 +1200,7 @@ export default function App() {
                                         <strong>{message.attachment_name || "PDF document"}</strong>
                                         {message.attachment_preview
                                           ? <p>{message.attachment_preview}</p>
-                                          : <iframe
+                                          : <ProtectedAsset as="iframe"
                                             className="pdf-page-preview"
                                             src={`${message.attachment}#page=1&toolbar=0&navpanes=0&scrollbar=0`}
                                             title={`First page preview of ${message.attachment_name || "PDF document"}`}
@@ -1127,7 +1212,7 @@ export default function App() {
                                     </div>
                                     <div className="document-actions">
                                       <button type="button" className="document-open" onClick={() => setDocumentPreview({ url: message.attachment, name: message.attachment_name || "PDF document", type: "pdf" })}><Eye aria-hidden="true" />Preview</button>
-                                      <a className="document-download" href={`${message.attachment}?download=1`} aria-label={`Download ${message.attachment_name || "PDF document"}`}><Download aria-hidden="true" />Download</a>
+                                      <button type="button" className="document-download" onClick={() => downloadAttachment(message.attachment, message.attachment_name || "attachment.pdf")} aria-label={`Download ${message.attachment_name || "PDF document"}`}><Download aria-hidden="true" />Download</button>
                                     </div>
                                   </div>
                                   : isDocxAttachment(message)
@@ -1141,7 +1226,7 @@ export default function App() {
                                     </div>
                                     <div className="document-actions">
                                       <button type="button" className="document-open" onClick={() => setDocumentPreview({ url: message.attachment, name: message.attachment_name || "Document", type: "docx" })}><Eye aria-hidden="true" />Preview</button>
-                                      <a className="document-download" href={`${message.attachment}?download=1`} aria-label={`Download ${message.attachment_name || "document"}`}><Download aria-hidden="true" />Download</a>
+                                      <button type="button" className="document-download" onClick={() => downloadAttachment(message.attachment, message.attachment_name || "attachment")} aria-label={`Download ${message.attachment_name || "document"}`}><Download aria-hidden="true" />Download</button>
                                     </div>
                                   </div>
                                   : INLINE_DOCUMENT_TYPES.has(message.attachment_content_type)
@@ -1149,9 +1234,9 @@ export default function App() {
                                     <File aria-hidden="true" />
                                     <span>{message.attachment_name || "Document"}</span>
                                     <button type="button" className="document-open" onClick={() => setDocumentPreview({ url: message.attachment, name: message.attachment_name || "Document", type: "text" })}><Eye aria-hidden="true" />View</button>
-                                    <a className="document-download" href={`${message.attachment}?download=1`} aria-label={`Download ${message.attachment_name || "document"}`}><Download aria-hidden="true" /></a>
+                                    <button type="button" className="document-download" onClick={() => downloadAttachment(message.attachment, message.attachment_name || "attachment")} aria-label={`Download ${message.attachment_name || "document"}`}><Download aria-hidden="true" /></button>
                                   </div>
-                                  : <a className="message-attachment" href={message.attachment}><Download aria-hidden="true" />{message.attachment_name || "Download attachment"}</a>)}
+                                  : <button type="button" className="message-attachment" onClick={() => downloadAttachment(message.attachment, message.attachment_name || "attachment")}><Download aria-hidden="true" />{message.attachment_name || "Download attachment"}</button>)}
                             {message.reactions.length > 0 && <div className="message-reactions">{message.reactions.map((reaction) => <button className={`reaction-chip ${reaction.mine ? "mine" : ""}`} key={reaction.emoji} onClick={() => toggleReaction(message.id, reaction.emoji)}>{reaction.emoji} {reaction.count}</button>)}</div>}
                           </>
                         )}
@@ -1245,14 +1330,14 @@ export default function App() {
       {imagePreview && <div className="image-preview-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setImagePreview(null); }}>
         <section className="image-preview-panel" role="dialog" aria-modal="true" aria-label="Image preview">
           <button className="icon-button image-preview-close" onClick={() => setImagePreview(null)} aria-label="Close image preview" autoFocus><X aria-hidden="true" /></button>
-          <img className="image-preview-media" src={imagePreview.src} alt={imagePreview.alt} />
+          <ProtectedAsset className="image-preview-media" src={imagePreview.src} alt={imagePreview.alt} />
         </section>
       </div>}
       {documentPreview && <div className="document-preview-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setDocumentPreview(null); }}>
         <section className="document-preview-panel" role="dialog" aria-modal="true" aria-label={`Document preview: ${documentPreview.name}`}>
           <header className="document-preview-header">
             <strong title={documentPreview.name}>{documentPreview.name}</strong>
-            <a className="document-preview-download" href={`${documentPreview.url}?download=1`} aria-label={`Download ${documentPreview.name}`}><Download aria-hidden="true" />Download</a>
+            <button type="button" className="document-preview-download" onClick={() => downloadAttachment(documentPreview.url, documentPreview.name)} aria-label={`Download ${documentPreview.name}`}><Download aria-hidden="true" />Download</button>
             <button className="icon-button document-preview-close" onClick={() => setDocumentPreview(null)} aria-label="Close document preview" autoFocus><X aria-hidden="true" /></button>
           </header>
           {documentPreview.type === "docx"
@@ -1261,7 +1346,7 @@ export default function App() {
               {documentPreviewError && <p className="document-preview-error" role="alert">{documentPreviewError}</p>}
               <div className="document-preview-docx" ref={documentPreviewContent} />
             </div>
-            : <iframe className="document-preview-frame" src={documentPreview.url} title={documentPreview.name} />}
+            : <ProtectedAsset as="iframe" className="document-preview-frame" src={documentPreview.url} title={documentPreview.name} />}
         </section>
       </div>}
       {deletePrompt && <div className="message-action-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDeletePrompt(null); }}>

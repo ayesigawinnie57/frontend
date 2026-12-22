@@ -8,7 +8,7 @@ from django.contrib.auth import login
 from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import get_user_model, update_session_auth_hash
-from django.contrib.auth.forms import SetPasswordForm, UserCreationForm
+from django.contrib.auth.forms import AuthenticationForm, SetPasswordForm, UserCreationForm
 from django.contrib.auth.views import LoginView
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
@@ -19,9 +19,14 @@ from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
+from rest_framework.exceptions import ValidationError as RestValidationError
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
     Conversation,
@@ -145,6 +150,77 @@ def _json_body(request):
     except (json.JSONDecodeError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _token_response(user, status=200):
+    refresh = RefreshToken.for_user(user)
+    return JsonResponse(
+        {
+            "access": str(refresh.access_token),
+            "refresh": str(refresh),
+            "user": _user_payload(user),
+        },
+        status=status,
+    )
+
+
+@csrf_exempt
+@require_POST
+def api_login(request):
+    data = _json_body(request)
+    if data is None:
+        return _error("Invalid sign-in request.")
+    form = AuthenticationForm(request=request, data=data)
+    if not form.is_valid():
+        return _error("The username or password is incorrect.", 401)
+    user = form.get_user()
+    UserPreferences.objects.filter(user=user, is_closed=True).update(is_closed=False)
+    return _token_response(user)
+
+
+@csrf_exempt
+@require_POST
+def api_signup(request):
+    data = _json_body(request)
+    if data is None:
+        return _error("Invalid sign-up request.")
+    form = UserCreationForm(data)
+    if not form.is_valid():
+        errors = [
+            message
+            for field_errors in form.errors.get_json_data().values()
+            for message in (error["message"] for error in field_errors)
+        ]
+        return _error(" ".join(errors))
+    user = form.save()
+    UserPreferences.objects.create(user=user, display_name=user.username)
+    return _token_response(user, status=201)
+
+
+@csrf_exempt
+@require_POST
+def api_refresh(request):
+    data = _json_body(request)
+    if data is None or not isinstance(data.get("refresh"), str):
+        return _error("A refresh token is required.", 400)
+    serializer = TokenRefreshSerializer(data={"refresh": data["refresh"]})
+    try:
+        serializer.is_valid(raise_exception=True)
+    except (RestValidationError, TokenError):
+        return _error("Your session expired. Please sign in again.", 401)
+    return JsonResponse(serializer.validated_data)
+
+
+@csrf_exempt
+@require_POST
+def api_logout(request):
+    data = _json_body(request)
+    if data and isinstance(data.get("refresh"), str):
+        try:
+            RefreshToken(data["refresh"]).blacklist()
+        except TokenError:
+            return JsonResponse({"logged_out": True})
+    return JsonResponse({"logged_out": True})
 
 
 def _error(message, status=400):
