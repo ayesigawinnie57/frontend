@@ -9,7 +9,7 @@ const isGithubPages = process.env.GITHUB_PAGES === "true";
 
 export default defineConfig(({ command }) => ({
   plugins: [react()],
-  base: command === "build" && !isGithubPages ? "/static/chat/build/" : "/",
+  base: command === "build" && !isGithubPages ? "/static/chat/build/" : "./",
   server: {
     host: "127.0.0.1",
     port: 5173,
