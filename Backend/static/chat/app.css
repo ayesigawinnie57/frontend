@@ -149,8 +149,8 @@ button.message-attachment { width: 100%; text-align: left; font: inherit; cursor
 .document-open, .document-download { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; padding: 5px 7px; border: 0; border-radius: 7px; background: #f3f0fb; color: #6650bd; font: inherit; text-decoration: none; cursor: pointer; }
 .document-open > svg, .document-download > svg { width: 14px; height: 14px; }
 .document-open:hover, .document-download:hover { background: #e9e3fa; }
-.message-media-image { display: block; width: 100px; height: 80px; margin-top: 7px; padding: 0; overflow: hidden; border: 0; border-radius: 12px; background: transparent; cursor: zoom-in; }
-.message-media-image img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
+.message-media-image { display: block; width: min(360px, 70vw); max-height: 360px; margin-top: 7px; padding: 0; overflow: hidden; border: 0; border-radius: 12px; background: transparent; cursor: zoom-in; }
+.message-media-image img { display: block; width: 100%; height: auto; max-height: 360px; object-fit: contain; border-radius: inherit; }
 .message-media-video { display: block; width: min(340px, 100%); max-height: 360px; margin-top: 7px; border-radius: 12px; background: #17151b; }
 .message-reactions { display: flex; gap: 5px; margin-top: 6px; }
 .reaction-chip, .add-reaction { padding: 3px 7px; border: 1px solid #eeeaf2; border-radius: 12px; background: #fff; color: #716d78; font-size: 10px; }
@@ -569,10 +569,10 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
 .view-once-title { margin: 4px 38px 0; font-size: 14px; font-weight: 700; }
 .view-once-note { margin: 0; color: #bdc9c1; font-size: 11px; line-height: 1.5; }
 .view-once-media { display: block; max-width: 100%; max-height: 70dvh; border-radius: 12px; object-fit: contain; user-select: none; -webkit-user-drag: none; }
-.image-preview-backdrop { position: fixed; z-index: 50; inset: 0; display: grid; place-items: center; padding: 24px; background: #101714ed; }
-.image-preview-panel { position: relative; display: flex; max-width: 100%; max-height: 100%; align-items: center; justify-content: center; padding: 42px 12px 12px; border: 1px solid #ffffff25; border-radius: 16px; background: #17211c; }
-.image-preview-close { position: absolute; top: 8px; right: 8px; color: #fff; }
-.image-preview-media { display: block; max-width: min(90vw, 1200px); max-height: 85dvh; border-radius: 8px; object-fit: contain; }
+.image-preview-backdrop { position: fixed; z-index: 50; inset: 0; display: grid; place-items: center; padding: 0; background: #050505f5; }
+.image-preview-panel { position: relative; display: flex; width: 100%; height: 100%; max-width: 100%; max-height: 100%; align-items: center; justify-content: center; padding: calc(env(safe-area-inset-top) + 52px) 12px calc(env(safe-area-inset-bottom) + 12px); border: 0; border-radius: 0; background: transparent; }
+.image-preview-close { position: absolute; top: calc(env(safe-area-inset-top) + 12px); right: calc(env(safe-area-inset-right) + 12px); z-index: 1; color: #fff; background: #ffffff24; }
+.image-preview-media { display: block; width: 100%; height: 100%; max-width: 100%; max-height: 100%; border-radius: 0; object-fit: contain; }
 .document-preview-backdrop { position: fixed; z-index: 50; inset: 0; display: grid; place-items: center; padding: 20px; background: #101714ed; }
 .document-preview-panel { display: flex; width: min(1100px, 100%); height: min(850px, 92dvh); flex-direction: column; overflow: hidden; border: 1px solid #ffffff25; border-radius: 14px; background: #fff; }
 .document-preview-header { display: flex; min-height: 48px; align-items: center; gap: 10px; padding: 7px 10px 7px 14px; background: #17211c; color: #fff; }
@@ -615,8 +615,6 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
   .view-once-toggle { margin-left: 24px; }
   .view-once-panel { padding: 20px 12px 14px; }
   .view-once-media { max-height: 65dvh; }
-  .image-preview-backdrop { padding: 12px; }
-  .image-preview-media { max-height: 82dvh; }
   .document-preview-backdrop { padding: 8px; }
   .document-preview-panel { height: 94dvh; }
   .document-preview-header { gap: 6px; padding-left: 9px; }

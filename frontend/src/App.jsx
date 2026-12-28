@@ -231,6 +231,10 @@ export default function App() {
   async function request(url, options = {}) {
     const response = await apiFetch(url, options);
     const data = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      clearAuthState();
+      throw new Error(data.error || "Your session expired. Please sign in again.");
+    }
     if (!response.ok) throw new Error(data.error || "Something went wrong. Please try again.");
     return data;
   }
@@ -1326,7 +1330,7 @@ export default function App() {
             : <img className="view-once-media" src={viewOnceViewer.url} alt="View-once attachment" draggable="false" />}
         </section>
       </div>}
-      {imagePreview && <div className="image-preview-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setImagePreview(null); }}>
+      {imagePreview && <div className="image-preview-backdrop">
         <section className="image-preview-panel" role="dialog" aria-modal="true" aria-label="Image preview">
           <button className="icon-button image-preview-close" onClick={() => setImagePreview(null)} aria-label="Close image preview" autoFocus><X aria-hidden="true" /></button>
           <ProtectedAsset className="image-preview-media" src={imagePreview.src} alt={imagePreview.alt} />
