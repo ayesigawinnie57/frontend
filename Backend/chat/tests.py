@@ -102,7 +102,7 @@ class ChatApiTests(TestCase):
 
     def test_token_auth_supports_cors_csrf_and_refresh_rotation(self):
         client = Client(enforce_csrf_checks=True)
-        origin = "https://ayesigawinnie57.github.io"
+        origin = "https://crushchat.majogadgets.com"
         response = client.options(
             "/api/auth/login/",
             HTTP_ORIGIN=origin,
@@ -168,7 +168,7 @@ class ChatApiTests(TestCase):
             "/api/auth/signup/",
             data='{"username":"new-user","password1":"StrongPass123!","password2":"StrongPass123!"}',
             content_type="application/json",
-            HTTP_ORIGIN="https://ayesigawinnie57.github.io",
+            HTTP_ORIGIN="https://crushchat.majogadgets.com",
         )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["user"]["username"], "new-user")

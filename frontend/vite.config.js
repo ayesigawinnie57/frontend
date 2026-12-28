@@ -7,9 +7,9 @@ import process from "node:process";
 const projectDirectory = dirname(fileURLToPath(import.meta.url));
 const isGithubPages = process.env.GITHUB_PAGES === "true";
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [react()],
-  base: isGithubPages ? "/frontend/" : "/",
+  base: command === "build" && !isGithubPages ? "/static/chat/build/" : "/",
   server: {
     host: "127.0.0.1",
     port: 5173,
@@ -39,4 +39,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));
