@@ -331,6 +331,20 @@ class ChatApiTests(TestCase):
         self.client.post(reaction_url, data='{"emoji":"❤️"}', content_type="application/json")
         self.assertEqual(Reaction.objects.count(), 0)
 
+    def test_attachment_storage_path_can_exceed_default_file_field_length(self):
+        conversation = Conversation.objects.create()
+        conversation.members.add(self.alice, self.bob)
+        filename = f"{'a' * 120}.txt"
+        upload = SimpleUploadedFile(filename, b"content", content_type="text/plain")
+
+        response = self.client.post(
+            f"/api/conversations/{conversation.id}/messages/send/",
+            {"file": upload},
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["message"]["attachment_name"], filename)
+
     def test_conversation_membership_is_required_to_read_messages(self):
         conversation = Conversation.objects.create()
         conversation.members.add(self.bob, self.carol)

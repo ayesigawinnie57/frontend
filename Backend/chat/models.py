@@ -21,7 +21,9 @@ class UserPreferences(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="preferences"
     )
     display_name = models.CharField(max_length=150, blank=True)
-    avatar = models.FileField(upload_to="profile_photos/%Y/%m/", blank=True)
+    avatar = models.FileField(
+        upload_to="profile_photos/%Y/%m/", blank=True, max_length=512
+    )
     is_discoverable = models.BooleanField(default=True)
     read_receipts = models.BooleanField(default=True)
     is_closed = models.BooleanField(default=False)
@@ -38,7 +40,9 @@ class Message(models.Model):
     reply_to = models.ForeignKey(
         "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="replies"
     )
-    attachment = models.FileField(upload_to="chat_uploads/%Y/%m/", blank=True)
+    attachment = models.FileField(
+        upload_to="chat_uploads/%Y/%m/", blank=True, max_length=512
+    )
     attachment_name = models.CharField(max_length=255, blank=True)
     attachment_content_type = models.CharField(max_length=100, blank=True)
     attachment_preview = models.TextField(blank=True)
