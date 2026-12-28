@@ -1255,9 +1255,8 @@ export default function App() {
               <div className="composer-wrap">
                 {reply && <div className="reply-preview"><Reply aria-hidden="true" /><div><strong>Replying to {reply.mine ? "your message" : reply.sender.name}</strong><p>{reply.text || (reply.view_once ? "View-once media" : "Attachment")}</p></div><button className="icon-button" onClick={() => setReply(null)} aria-label="Cancel reply"><X aria-hidden="true" /></button></div>}
                 {(file || voiceBlob) && <div className={`file-preview ${filePreviewUrl ? "has-media-preview" : ""}`}>
-                  {filePreviewUrl && (filePreviewIsVideo
-                    ? <video className="file-preview-media" src={filePreviewUrl} controls muted playsInline />
-                    : <img className="file-preview-media" src={filePreviewUrl} alt={`Preview of ${file.name}`} />)}
+                  {filePreviewUrl && filePreviewIsVideo && <video className="file-preview-media" src={filePreviewUrl} controls muted playsInline />}
+                  {filePreviewUrl && filePreviewIsImage && <img className="file-preview-media" src={filePreviewUrl} alt={`Preview of ${file.name}`} />}
                   {voiceBlob ? <Mic aria-hidden="true" /> : <File aria-hidden="true" />}
                   <span>{voiceBlob ? "Voice note ready to send" : file.name}</span>
                   {file && <label className="view-once-toggle" title={viewOnceEligible ? "This photo or video can be opened once per recipient" : "View once supports photos and videos only"}><input type="checkbox" checked={viewOnce} disabled={!viewOnceEligible} onChange={(event) => setViewOnce(event.target.checked)} /><Eye aria-hidden="true" /><span>View once</span></label>}
