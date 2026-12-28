@@ -60,6 +60,11 @@ urlpatterns = [
         name="api-toggle-message-lock",
     ),
     path(
+        "api/messages/<int:message_id>/attachments/<int:attachment_id>/",
+        views.attachment,
+        name="api-attachment-detail",
+    ),
+    path(
         "api/messages/<int:message_id>/attachment/",
         views.attachment,
         name="api-attachment",

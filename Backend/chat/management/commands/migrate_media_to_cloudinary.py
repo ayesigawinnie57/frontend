@@ -7,7 +7,7 @@ from django.core.files import File
 from django.core.files.storage import default_storage
 from django.core.management.base import BaseCommand, CommandError
 
-from chat.models import Message, UserPreferences
+from chat.models import Message, MessageAttachment, UserPreferences
 from chat.storage import CloudinaryMediaStorage
 
 
@@ -34,6 +34,12 @@ class Command(BaseCommand):
         migrated_count += self._migrate_files(
             Message.objects.exclude(attachment="").iterator(),
             "attachment",
+            media_root,
+            None,
+        )
+        migrated_count += self._migrate_files(
+            MessageAttachment.objects.exclude(file="").iterator(),
+            "file",
             media_root,
             None,
         )
@@ -69,7 +75,8 @@ class Command(BaseCommand):
 
             content_type = (
                 default_content_type
-                or instance.attachment_content_type
+                or getattr(instance, "attachment_content_type", "")
+                or getattr(instance, "content_type", "")
                 or mimetypes.guess_type(source_path.name)[0]
                 or "application/octet-stream"
             )

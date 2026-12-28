@@ -33,6 +33,7 @@ from .models import (
     ConversationRead,
     LockedMessage,
     Message,
+    MessageAttachment,
     MessageHiddenForUser,
     MessageViewedBy,
     Reaction,
@@ -41,6 +42,7 @@ from .models import (
 
 
 MAX_UPLOAD_SIZE = 25 * 1024 * 1024
+MAX_ATTACHMENTS_PER_MESSAGE = 10
 ALLOWED_REACTIONS = {"❤️", "👍", "😂", "😮", "✨"}
 VIEW_ONCE_MEDIA_TYPES = {
     "image/avif",
@@ -117,6 +119,17 @@ def _pdf_preview(upload):
         return ""
     finally:
         upload.seek(0)
+
+
+def _attachment_preview(upload):
+    if upload.content_type == "application/pdf":
+        return _pdf_preview(upload)
+    if (
+        upload.content_type == DOCX_CONTENT_TYPE
+        or upload.name.lower().endswith(".docx")
+    ):
+        return _docx_preview(upload)
+    return ""
 
 
 def home(request):
@@ -303,6 +316,39 @@ def _message_payload(message, current_user_id):
         ).exists()
         or LockedMessage.objects.filter(message=reply, user_id=current_user_id).exists()
     )
+    attachment_records = list(message.attachments.all())
+    attachment_payloads = []
+    if message.attachment:
+        attachment_payloads.append(
+            {
+                "id": None,
+                "url": reverse("api-attachment", args=[message.id]),
+                "name": message.attachment_name
+                or message.attachment.name.rsplit("/", 1)[-1],
+                "content_type": message.attachment_content_type,
+                "preview": message.attachment_preview,
+            }
+        )
+    attachment_payloads.extend(
+        {
+            "id": attachment.id,
+            "url": reverse(
+                "api-attachment-detail", args=[message.id, attachment.id]
+            ),
+            "name": attachment.name or attachment.file.name.rsplit("/", 1)[-1],
+            "content_type": attachment.content_type,
+            "preview": attachment.preview,
+        }
+        for attachment in attachment_records
+    )
+    if hidden or deleted_for_everyone or message.is_view_once:
+        attachment_payloads = []
+    first_attachment = attachment_payloads[0] if attachment_payloads else None
+    view_once_content_type = (
+        attachment_records[0].content_type
+        if attachment_records
+        else message.attachment_content_type
+    )
     return {
         "id": message.id,
         "sender": _user_payload(message.sender),
@@ -311,30 +357,13 @@ def _message_payload(message, current_user_id):
         "locked": is_locked,
         "seen_by": seen_by,
         "text": "" if hidden or deleted_for_everyone else message.text,
-        "attachment": (
-            reverse("api-attachment", args=[message.id])
-            if message.attachment and not hidden and not deleted_for_everyone and not message.is_view_once
-            else None
-        ),
-        "attachment_name": message.attachment_name or (
-            message.attachment.name.rsplit("/", 1)[-1] if message.attachment else None
-        ) if not hidden and not deleted_for_everyone and not message.is_view_once else None,
+        "attachment": first_attachment["url"] if first_attachment else None,
+        "attachment_name": first_attachment["name"] if first_attachment else None,
         "attachment_content_type": (
-            message.attachment_content_type
-            if message.attachment
-            and not hidden
-            and not deleted_for_everyone
-            and not message.is_view_once
-            else None
+            first_attachment["content_type"] if first_attachment else None
         ),
-        "attachment_preview": (
-            message.attachment_preview
-            if message.attachment
-            and not hidden
-            and not deleted_for_everyone
-            and not message.is_view_once
-            else ""
-        ),
+        "attachment_preview": first_attachment["preview"] if first_attachment else "",
+        "attachments": attachment_payloads,
         "is_voice_note": message.is_voice_note and not hidden and not deleted_for_everyone,
         "view_once": message.is_view_once and not deleted_for_everyone,
         "view_once_available": (
@@ -346,7 +375,7 @@ def _message_payload(message, current_user_id):
         "view_once_opened": view_once_opened,
         "view_once_media_type": (
             "video"
-            if message.attachment_content_type.startswith("video/")
+            if view_once_content_type.startswith("video/")
             else "image"
         ) if message.is_view_once and not deleted_for_everyone else None,
         "is_deleted_for_everyone": deleted_for_everyone,
@@ -531,7 +560,7 @@ def messages(request, conversation_id):
     )
     messages_qs = (
         conversation.messages.select_related("sender", "reply_to", "reply_to__sender")
-        .prefetch_related("reactions")
+        .prefetch_related("reactions", "attachments")
         .exclude(hidden_for_users__user=request.user)
         .order_by("created_at")
     )
@@ -554,23 +583,23 @@ def messages(request, conversation_id):
 def send_message(request, conversation_id):
     conversation = get_object_or_404(Conversation, id=conversation_id, members=request.user)
     text = request.POST.get("text", "").strip()
-    upload = request.FILES.get("file")
+    uploads = request.FILES.getlist("files") or request.FILES.getlist("file")
     voice = request.POST.get("is_voice_note") == "true"
     view_once = request.POST.get("is_view_once") == "true"
-    if upload and upload.size > MAX_UPLOAD_SIZE:
-        return _error("Files must be 25 MB or smaller.")
-    if not text and not upload:
+    if len(uploads) > MAX_ATTACHMENTS_PER_MESSAGE:
+        return _error("You can attach up to 10 files to one message.")
+    if sum(upload.size for upload in uploads) > MAX_UPLOAD_SIZE:
+        return _error("Attachments must total 25 MB or less.")
+    if not text and not uploads:
         return _error("Add a message or attach a file.")
-    if view_once and (not upload or voice or upload.content_type not in VIEW_ONCE_MEDIA_TYPES):
-        return _error("View once is only available for supported photo and video attachments.")
-    attachment_preview = ""
-    if upload and upload.content_type == "application/pdf":
-        attachment_preview = _pdf_preview(upload)
-    elif upload and (
-        upload.content_type == DOCX_CONTENT_TYPE
-        or upload.name.lower().endswith(".docx")
+    if voice and len(uploads) != 1:
+        return _error("Voice notes must contain exactly one audio file.")
+    if view_once and (
+        len(uploads) != 1
+        or voice
+        or uploads[0].content_type not in VIEW_ONCE_MEDIA_TYPES
     ):
-        attachment_preview = _docx_preview(upload)
+        return _error("View once is only available for supported photo and video attachments.")
     reply_to_id = request.POST.get("reply_to")
     reply_to = None
     if reply_to_id:
@@ -579,19 +608,25 @@ def send_message(request, conversation_id):
             message=reply_to, user=request.user
         ).exists():
             return _error("That message is no longer available to reply to.", 404)
-    message = Message.objects.create(
-        conversation=conversation,
-        sender=request.user,
-        text=text,
-        reply_to=reply_to,
-        attachment=upload,
-        attachment_name=upload.name if upload else "",
-        attachment_content_type=(upload.content_type or "") if upload else "",
-        attachment_preview=attachment_preview,
-        is_voice_note=voice,
-        is_view_once=view_once,
-    )
-    conversation.save(update_fields=["updated_at"])
+    previews = [_attachment_preview(upload) for upload in uploads]
+    with transaction.atomic():
+        message = Message.objects.create(
+            conversation=conversation,
+            sender=request.user,
+            text=text,
+            reply_to=reply_to,
+            is_voice_note=voice,
+            is_view_once=view_once,
+        )
+        for upload, preview in zip(uploads, previews):
+            MessageAttachment.objects.create(
+                message=message,
+                file=upload,
+                name=upload.name,
+                content_type=upload.content_type or "",
+                preview=preview,
+            )
+        conversation.save(update_fields=["updated_at"])
     message.reactions_payload = []
     return JsonResponse({"message": _message_payload(message, request.user.id)}, status=201)
 
@@ -648,10 +683,13 @@ def delete_message(request, message_id):
         return _error("This message has already been deleted.", 410)
 
     with transaction.atomic():
+        media_refs = [
+            (item.file.storage, item.file.name)
+            for item in message.attachments.all()
+            if item.file
+        ]
         if message.attachment:
-            storage = message.attachment.storage
-            name = message.attachment.name
-            transaction.on_commit(lambda storage=storage, name=name: storage.delete(name))
+            media_refs.append((message.attachment.storage, message.attachment.name))
         message.text = ""
         message.attachment = ""
         message.attachment_name = ""
@@ -673,8 +711,11 @@ def delete_message(request, message_id):
             ]
         )
         Reaction.objects.filter(message=message).delete()
+        message.attachments.all().delete()
         LockedMessage.objects.filter(message=message).delete()
         MessageViewedBy.objects.filter(message=message).delete()
+        for storage, name in media_refs:
+            transaction.on_commit(lambda storage=storage, name=name: storage.delete(name))
 
     return JsonResponse(
         {
@@ -695,12 +736,26 @@ def view_once_attachment(request, message_id):
     )
     if message.sender_id == request.user.id:
         return _error("Only recipients can open view-once media.", 403)
-    if message.is_deleted_for_everyone or not message.is_view_once or not message.attachment:
+    attachment_record = message.attachments.first()
+    attachment_file = (
+        attachment_record.file if attachment_record else message.attachment
+    )
+    attachment_name = (
+        attachment_record.name
+        if attachment_record
+        else message.attachment_name
+    )
+    content_type = (
+        attachment_record.content_type
+        if attachment_record
+        else message.attachment_content_type
+    )
+    if message.is_deleted_for_everyone or not message.is_view_once or not attachment_file:
         return _error("This view-once media is no longer available.", 410)
     if MessageViewedBy.objects.filter(message=message, user=request.user).exists():
         return _error("This view-once media has already been opened.", 410)
     try:
-        media_file = message.attachment.open("rb")
+        media_file = attachment_file.open("rb")
     except OSError:
         return _error("This media file is no longer available.", 404)
 
@@ -714,8 +769,8 @@ def view_once_attachment(request, message_id):
     response = FileResponse(
         media_file,
         as_attachment=False,
-        filename=message.attachment_name or None,
-        content_type=message.attachment_content_type or "application/octet-stream",
+        filename=attachment_name or None,
+        content_type=content_type or "application/octet-stream",
     )
     response["Cache-Control"] = "private, no-store, max-age=0"
     response["Pragma"] = "no-cache"
@@ -725,7 +780,7 @@ def view_once_attachment(request, message_id):
 
 @login_required
 @require_GET
-def attachment(request, message_id):
+def attachment(request, message_id, attachment_id=None):
     message = get_object_or_404(
         Message.objects.filter(conversation__members=request.user).distinct(),
         id=message_id,
@@ -734,18 +789,35 @@ def attachment(request, message_id):
         return _error("This message is no longer available.", 404)
     if message.is_view_once or message.is_deleted_for_everyone:
         return _error("This attachment is not available here.", 404)
-    if not message.attachment:
+    attachment_record = (
+        get_object_or_404(message.attachments, id=attachment_id)
+        if attachment_id is not None
+        else message.attachments.first()
+    )
+    attachment_file = (
+        attachment_record.file if attachment_record else message.attachment
+    )
+    if not attachment_file:
         return _error("This message has no attachment.", 404)
-    content_type = message.attachment_content_type or "application/octet-stream"
+    content_type = (
+        attachment_record.content_type
+        if attachment_record
+        else message.attachment_content_type
+    ) or "application/octet-stream"
+    filename = (
+        attachment_record.name or attachment_file.name.rsplit("/", 1)[-1]
+        if attachment_record
+        else message.attachment_name or attachment_file.name.rsplit("/", 1)[-1]
+    )
     is_inline_media = content_type in VIEW_ONCE_MEDIA_TYPES
     is_inline_document = content_type in INLINE_DOCUMENT_TYPES
     force_download = request.GET.get("download") == "1"
     response = FileResponse(
-        message.attachment.open("rb"),
+        attachment_file.open("rb"),
         as_attachment=force_download or not (
             message.is_voice_note or is_inline_media or is_inline_document
         ),
-        filename=message.attachment_name or message.attachment.name.rsplit("/", 1)[-1],
+        filename=filename,
         content_type=(
             "audio/webm"
             if message.is_voice_note
@@ -938,6 +1010,12 @@ def delete_account(request):
         (message.attachment.storage, message.attachment.name)
         for message in messages_to_delete.exclude(attachment="")
     ]
+    file_refs.extend(
+        (attachment.file.storage, attachment.file.name)
+        for attachment in MessageAttachment.objects.filter(
+            message__in=messages_to_delete
+        ).exclude(file="")
+    )
 
     with transaction.atomic():
         messages_to_delete.delete()

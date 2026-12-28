@@ -185,12 +185,17 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
 .reply-preview strong { font-size: 9px; }
 .reply-preview p { overflow: hidden; margin: 2px 0 0; color: #96909f; text-overflow: ellipsis; white-space: nowrap; }
 .reply-preview .icon-button { width: 27px; height: 27px; flex-basis: 27px; font-size: 16px; }
-.file-preview { justify-content: flex-start; background: #f9f7f4; color: #817c88; }
-.file-preview.has-media-preview { min-height: 52px; }
+.file-preview { display: flex; max-height: 220px; flex-direction: column; align-items: stretch; gap: 8px; overflow-y: auto; background: #f9f7f4; color: #817c88; }
+.file-preview-list { display: flex; flex-direction: column; gap: 5px; }
+.file-preview-item { display: flex; min-width: 0; align-items: center; gap: 7px; }
 .file-preview-media { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 7px; background: #eeeaf2; object-fit: cover; }
-.file-preview > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-preview-item > svg { width: 17px; height: 17px; flex: 0 0 17px; }
+.file-preview-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-preview-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px; }
+.file-preview-footer > span { color: #98939f; font-size: 9px; }
 .file-preview button { border: 0; background: none; color: #98939f; font-size: 17px; }
-.file-preview .file-preview-action { display: inline-flex; min-height: 30px; flex: 0 0 auto; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid #e8e2f4; border-radius: 8px; background: #fff; color: #6650bd; font-size: 10px; }
+.file-preview .file-preview-remove { flex: 0 0 25px; }
+.file-preview .file-preview-action { display: inline-flex; width: auto; min-height: 30px; flex: 0 0 auto; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid #e8e2f4; border-radius: 8px; background: #fff; color: #6650bd; font-size: 10px; }
 .file-preview-action > svg { width: 14px; height: 14px; }
 .file-preview .file-preview-action:disabled { opacity: .5; cursor: wait; }
 
@@ -611,8 +616,8 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
   .view-once-card { min-width: 0; max-width: 100%; gap: 7px; padding: 8px; }
   .view-once-copy small { font-size: 8px; }
   .view-once-open { min-height: 31px; padding: 0 8px; }
-  .file-preview { flex-wrap: wrap; }
-  .view-once-toggle { margin-left: 24px; }
+  .file-preview { max-height: 180px; }
+  .view-once-toggle { margin-left: 0; }
   .view-once-panel { padding: 20px 12px 14px; }
   .view-once-media { max-height: 65dvh; }
   .document-preview-backdrop { padding: 8px; }

@@ -58,6 +58,21 @@ class Message(models.Model):
         return f"{self.sender} · {self.created_at:%Y-%m-%d %H:%M}"
 
 
+class MessageAttachment(models.Model):
+    message = models.ForeignKey(
+        Message, on_delete=models.CASCADE, related_name="attachments"
+    )
+    file = models.FileField(
+        upload_to="chat_uploads/%Y/%m/", max_length=512
+    )
+    name = models.CharField(max_length=255)
+    content_type = models.CharField(max_length=100, blank=True)
+    preview = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["id"]
+
+
 class Reaction(models.Model):
     message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="reactions")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)

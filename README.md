@@ -2,6 +2,8 @@
 
 A Django-powered messaging MVP with direct and group conversations, replies, file attachments, voice notes, and emoji reactions.
 
+Messages support up to 10 attachments with a 25 MB combined limit. View-once is available for one supported photo or video at a time.
+
 ## Run locally
 
 Start Django in one terminal:

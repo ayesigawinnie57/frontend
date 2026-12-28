@@ -53,6 +53,8 @@ const INLINE_DOCUMENT_TYPES = new Set(["application/pdf", "text/plain"]);
 const DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const MAX_CHAT_IMAGE_DIMENSION = 1200;
 const MAX_CHAT_IMAGE_SIZE = 1024 * 1024;
+const MAX_ATTACHMENTS_PER_MESSAGE = 10;
+const MAX_ATTACHMENT_TOTAL_SIZE = 25 * 1024 * 1024;
 
 function isDocxAttachment(message) {
   return message.attachment_content_type === DOCX_CONTENT_TYPE
@@ -110,6 +112,85 @@ function shortTime(iso) {
   return date.toDateString() === new Date().toDateString()
     ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
     : date.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function MessageAttachmentView({
+  attachment,
+  voiceNote,
+  onImagePreview,
+  onDocumentPreview,
+  onDownload,
+}) {
+  const { url, name, content_type: contentType, preview } = attachment;
+  const label = name || "Attachment";
+  const fileDetails = {
+    attachment_content_type: contentType,
+    attachment_name: name,
+  };
+
+  if (voiceNote) {
+    return <ProtectedAsset as="audio" className="message-attachment audio" src={url} controls />;
+  }
+  if (VIEW_ONCE_MEDIA_TYPES.has(contentType)) {
+    return contentType.startsWith("video/")
+      ? <ProtectedAsset as="video" className="message-media-video" controls preload="metadata" src={url} />
+      : <button type="button" className="message-media-image" onClick={() => onImagePreview({ src: url, alt: label })} aria-label={`Preview ${label}`}><ProtectedAsset src={url} alt="" loading="lazy" decoding="async" /></button>;
+  }
+  if (isPdfAttachment(fileDetails)) {
+    return (
+      <div className="message-attachment pdf-attachment">
+        <div className="document-card-content">
+          <File aria-hidden="true" />
+          <div className="docx-attachment-details">
+            <strong>{label}</strong>
+            {preview
+              ? <p>{preview}</p>
+              : <ProtectedAsset
+                as="iframe"
+                className="pdf-page-preview"
+                src={`${url}#page=1&toolbar=0&navpanes=0&scrollbar=0`}
+                title={`First page preview of ${label}`}
+                loading="lazy"
+                tabIndex="-1"
+                aria-hidden="true"
+              />}
+          </div>
+        </div>
+        <div className="document-actions">
+          <button type="button" className="document-open" onClick={() => onDocumentPreview({ url, name: label, type: "pdf" })}><Eye aria-hidden="true" />Preview</button>
+          <button type="button" className="document-download" onClick={() => onDownload(url, name || "attachment.pdf")} aria-label={`Download ${label}`}><Download aria-hidden="true" />Download</button>
+        </div>
+      </div>
+    );
+  }
+  if (isDocxAttachment(fileDetails)) {
+    return (
+      <div className="message-attachment docx-attachment">
+        <div className="document-card-content">
+          <File aria-hidden="true" />
+          <div className="docx-attachment-details">
+            <strong>{label}</strong>
+            <p>{preview || "No text preview available."}</p>
+          </div>
+        </div>
+        <div className="document-actions">
+          <button type="button" className="document-open" onClick={() => onDocumentPreview({ url, name: label, type: "docx" })}><Eye aria-hidden="true" />Preview</button>
+          <button type="button" className="document-download" onClick={() => onDownload(url, name || "attachment")} aria-label={`Download ${label}`}><Download aria-hidden="true" />Download</button>
+        </div>
+      </div>
+    );
+  }
+  if (INLINE_DOCUMENT_TYPES.has(contentType)) {
+    return (
+      <div className="message-attachment document-attachment">
+        <File aria-hidden="true" />
+        <span>{label}</span>
+        <button type="button" className="document-open" onClick={() => onDocumentPreview({ url, name: label, type: "text" })}><Eye aria-hidden="true" />View</button>
+        <button type="button" className="document-download" onClick={() => onDownload(url, name || "attachment")} aria-label={`Download ${label}`}><Download aria-hidden="true" /></button>
+      </div>
+    );
+  }
+  return <button type="button" className="message-attachment" onClick={() => onDownload(url, name || "attachment")}><Download aria-hidden="true" />{name || "Download attachment"}</button>;
 }
 
 function AppLockScreen({ onUnlock, onSignOut }) {
@@ -172,8 +253,8 @@ export default function App() {
   const [peopleQuery, setPeopleQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [messageText, setMessageText] = useState("");
-  const [file, setFile] = useState(null);
-  const [filePreviewUrl, setFilePreviewUrl] = useState("");
+  const [files, setFiles] = useState([]);
+  const [filePreviewUrls, setFilePreviewUrls] = useState([]);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [mobileReactionFor, setMobileReactionFor] = useState(null);
   const [viewOnce, setViewOnce] = useState(false);
@@ -205,28 +286,25 @@ export default function App() {
   const textarea = useRef(null);
   const recorder = useRef(null);
   const scrollToBottomRef = useRef(false);
-  const viewOnceEligible = Boolean(file && VIEW_ONCE_MEDIA_TYPES.has(file.type));
-  const filePreviewIsImage = Boolean(file && file.type.startsWith("image/"));
-  const filePreviewIsVideo = Boolean(file && file.type.startsWith("video/"));
-  const filePreviewIsPdf = Boolean(file && isPdfAttachment({
-    attachment_content_type: file.type,
-    attachment_name: file.name,
-  }));
-  const filePreviewIsDocx = Boolean(file && isDocxAttachment({
-    attachment_content_type: file.type,
-    attachment_name: file.name,
-  }));
+  const file = files[0] || null;
+  const viewOnceEligible = files.length === 1
+    && VIEW_ONCE_MEDIA_TYPES.has(files[0].type);
 
   useEffect(() => {
-    if (!filePreviewIsImage && !filePreviewIsVideo && !filePreviewIsPdf && !filePreviewIsDocx) {
-      setFilePreviewUrl("");
-      return undefined;
-    }
-
-    const previewUrl = URL.createObjectURL(file);
-    setFilePreviewUrl(previewUrl);
-    return () => URL.revokeObjectURL(previewUrl);
-  }, [file, filePreviewIsImage, filePreviewIsVideo, filePreviewIsPdf, filePreviewIsDocx]);
+    const previewUrls = files.map((selectedFile) => {
+      const fileDetails = {
+        attachment_content_type: selectedFile.type,
+        attachment_name: selectedFile.name,
+      };
+      const previewable = selectedFile.type.startsWith("image/")
+        || selectedFile.type.startsWith("video/")
+        || isPdfAttachment(fileDetails)
+        || isDocxAttachment(fileDetails);
+      return previewable ? URL.createObjectURL(selectedFile) : "";
+    });
+    setFilePreviewUrls(previewUrls);
+    return () => previewUrls.forEach((url) => url && URL.revokeObjectURL(url));
+  }, [files]);
 
   async function request(url, options = {}) {
     const response = await apiFetch(url, options);
@@ -517,7 +595,7 @@ export default function App() {
     setReply(null);
     setEmojiPickerOpen(false);
     setMobileReactionFor(null);
-    setFile(null);
+    setFiles([]);
     setViewOnce(false);
     setViewOnceViewer(null);
     setVoiceBlob(null);
@@ -899,16 +977,16 @@ export default function App() {
 
   async function sendMessage(event) {
     event.preventDefault();
-    if (!active || (!messageText.trim() && !file && !voiceBlob)) return;
+    if (!active || (!messageText.trim() && !files.length && !voiceBlob)) return;
     const formData = new FormData();
     formData.append("text", messageText.trim());
     if (reply) formData.append("reply_to", reply.id);
     if (viewOnce) formData.append("is_view_once", "true");
     if (voiceBlob) {
-      formData.append("file", voiceBlob, "voice-note.webm");
+      formData.append("files", voiceBlob, "voice-note.webm");
       formData.append("is_voice_note", "true");
-    } else if (file) {
-      formData.append("file", file);
+    } else {
+      files.forEach((selectedFile) => formData.append("files", selectedFile));
     }
     setBusy(true);
     try {
@@ -920,7 +998,7 @@ export default function App() {
       setMessages((items) => [...items, data.message]);
       setMessageText("");
       setReply(null);
-      setFile(null);
+      setFiles([]);
       setEmojiPickerOpen(false);
       setViewOnce(false);
       setVoiceBlob(null);
@@ -935,17 +1013,30 @@ export default function App() {
   }
 
   async function selectAttachment(event) {
-    const selectedFile = event.target.files[0] || null;
-    if (!selectedFile) return;
+    const selectedFiles = Array.from(event.target.files || []);
+    event.target.value = "";
+    if (!selectedFiles.length) return;
+    if (selectedFiles.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+      notify("You can attach up to 10 files to one message.");
+      return;
+    }
     setBusy(true);
     try {
-      const preparedFile = await optimizeChatImage(selectedFile);
-      setFile(preparedFile);
+      const preparedFiles = [];
+      for (const selectedFile of selectedFiles) {
+        preparedFiles.push(await optimizeChatImage(selectedFile));
+      }
+      const totalSize = preparedFiles.reduce((size, selectedFile) => size + selectedFile.size, 0);
+      if (totalSize > MAX_ATTACHMENT_TOTAL_SIZE) {
+        throw new Error("Attachments must total 25 MB or less.");
+      }
+      setFiles(preparedFiles);
       setVoiceBlob(null);
-      if (!VIEW_ONCE_MEDIA_TYPES.has(preparedFile.type)) setViewOnce(false);
+      if (preparedFiles.length !== 1 || !VIEW_ONCE_MEDIA_TYPES.has(preparedFiles[0].type)) {
+        setViewOnce(false);
+      }
     } catch (error) {
       notify(error.message || "Could not prepare this image for sending.");
-      event.target.value = "";
     } finally {
       setBusy(false);
     }
@@ -960,7 +1051,7 @@ export default function App() {
       notify("Voice recording is not supported in this browser.");
       return;
     }
-    setFile(null);
+    setFiles([]);
     if (fileInput.current) fileInput.current.value = "";
     setViewOnce(false);
     try {
@@ -1190,57 +1281,28 @@ export default function App() {
                               <span className="view-once-copy"><strong>View-once {message.view_once_media_type}</strong><small>{message.mine ? "Sent to this chat" : message.view_once_opened ? "Already opened" : "Disappears after you open it"}</small></span>
                               {!message.mine && message.view_once_available && <button className="view-once-open" onClick={() => openViewOnce(message.id)}><Eye aria-hidden="true" />Open</button>}
                             </div>}
-                            {!message.locked && !message.view_once && message.attachment && (message.is_voice_note
-                              ? <ProtectedAsset as="audio" className="message-attachment audio" src={message.attachment} controls />
-                              : VIEW_ONCE_MEDIA_TYPES.has(message.attachment_content_type)
-                                ? message.attachment_content_type.startsWith("video/")
-                                  ? <ProtectedAsset as="video" className="message-media-video" controls preload="metadata" src={message.attachment} />
-                                  : <button type="button" className="message-media-image" onClick={() => setImagePreview({ src: message.attachment, alt: message.attachment_name || "Image attachment" })} aria-label={`Preview ${message.attachment_name || "image attachment"}`}><ProtectedAsset src={message.attachment} alt="" loading="lazy" decoding="async" /></button>
-                                : isPdfAttachment(message)
-                                  ? <div className="message-attachment pdf-attachment">
-                                    <div className="document-card-content">
-                                      <File aria-hidden="true" />
-                                      <div className="docx-attachment-details">
-                                        <strong>{message.attachment_name || "PDF document"}</strong>
-                                        {message.attachment_preview
-                                          ? <p>{message.attachment_preview}</p>
-                                          : <ProtectedAsset as="iframe"
-                                            className="pdf-page-preview"
-                                            src={`${message.attachment}#page=1&toolbar=0&navpanes=0&scrollbar=0`}
-                                            title={`First page preview of ${message.attachment_name || "PDF document"}`}
-                                            loading="lazy"
-                                            tabIndex="-1"
-                                            aria-hidden="true"
-                                          />}
-                                      </div>
-                                    </div>
-                                    <div className="document-actions">
-                                      <button type="button" className="document-open" onClick={() => setDocumentPreview({ url: message.attachment, name: message.attachment_name || "PDF document", type: "pdf" })}><Eye aria-hidden="true" />Preview</button>
-                                      <button type="button" className="document-download" onClick={() => downloadAttachment(message.attachment, message.attachment_name || "attachment.pdf")} aria-label={`Download ${message.attachment_name || "PDF document"}`}><Download aria-hidden="true" />Download</button>
-                                    </div>
-                                  </div>
-                                  : isDocxAttachment(message)
-                                  ? <div className="message-attachment docx-attachment">
-                                    <div className="document-card-content">
-                                      <File aria-hidden="true" />
-                                      <div className="docx-attachment-details">
-                                        <strong>{message.attachment_name || "Document"}</strong>
-                                        <p>{message.attachment_preview || "No text preview available."}</p>
-                                      </div>
-                                    </div>
-                                    <div className="document-actions">
-                                      <button type="button" className="document-open" onClick={() => setDocumentPreview({ url: message.attachment, name: message.attachment_name || "Document", type: "docx" })}><Eye aria-hidden="true" />Preview</button>
-                                      <button type="button" className="document-download" onClick={() => downloadAttachment(message.attachment, message.attachment_name || "attachment")} aria-label={`Download ${message.attachment_name || "document"}`}><Download aria-hidden="true" />Download</button>
-                                    </div>
-                                  </div>
-                                  : INLINE_DOCUMENT_TYPES.has(message.attachment_content_type)
-                                  ? <div className="message-attachment document-attachment">
-                                    <File aria-hidden="true" />
-                                    <span>{message.attachment_name || "Document"}</span>
-                                    <button type="button" className="document-open" onClick={() => setDocumentPreview({ url: message.attachment, name: message.attachment_name || "Document", type: "text" })}><Eye aria-hidden="true" />View</button>
-                                    <button type="button" className="document-download" onClick={() => downloadAttachment(message.attachment, message.attachment_name || "attachment")} aria-label={`Download ${message.attachment_name || "document"}`}><Download aria-hidden="true" /></button>
-                                  </div>
-                                  : <button type="button" className="message-attachment" onClick={() => downloadAttachment(message.attachment, message.attachment_name || "attachment")}><Download aria-hidden="true" />{message.attachment_name || "Download attachment"}</button>)}
+                            {!message.locked && !message.view_once && (
+                              (message.attachments?.length
+                                ? message.attachments
+                                : message.attachment
+                                  ? [{
+                                    url: message.attachment,
+                                    name: message.attachment_name,
+                                    content_type: message.attachment_content_type,
+                                    preview: message.attachment_preview,
+                                  }]
+                                  : []
+                              ).map((attachment) => (
+                                <MessageAttachmentView
+                                  key={attachment.id ?? attachment.url}
+                                  attachment={attachment}
+                                  voiceNote={message.is_voice_note}
+                                  onImagePreview={setImagePreview}
+                                  onDocumentPreview={setDocumentPreview}
+                                  onDownload={downloadAttachment}
+                                />
+                              ))
+                            )}
                             {message.reactions.length > 0 && <div className="message-reactions">{message.reactions.map((reaction) => <button className={`reaction-chip ${reaction.mine ? "mine" : ""}`} key={reaction.emoji} onClick={() => toggleReaction(message.id, reaction.emoji)}>{reaction.emoji} {reaction.count}</button>)}</div>}
                           </>
                         )}
@@ -1258,23 +1320,50 @@ export default function App() {
               </div>
               <div className="composer-wrap">
                 {reply && <div className="reply-preview"><Reply aria-hidden="true" /><div><strong>Replying to {reply.mine ? "your message" : reply.sender.name}</strong><p>{reply.text || (reply.view_once ? "View-once media" : "Attachment")}</p></div><button className="icon-button" onClick={() => setReply(null)} aria-label="Cancel reply"><X aria-hidden="true" /></button></div>}
-                {(file || voiceBlob) && <div className={`file-preview ${filePreviewUrl ? "has-media-preview" : ""}`}>
-                  {filePreviewUrl && filePreviewIsVideo && <video className="file-preview-media" src={filePreviewUrl} controls muted playsInline />}
-                  {filePreviewUrl && filePreviewIsImage && <img className="file-preview-media" src={filePreviewUrl} alt={`Preview of ${file.name}`} />}
-                  {voiceBlob ? <Mic aria-hidden="true" /> : <File aria-hidden="true" />}
-                  <span>{voiceBlob ? "Voice note ready to send" : file.name}</span>
-                  {file && <label className="view-once-toggle" title={viewOnceEligible ? "This photo or video can be opened once per recipient" : "View once supports photos and videos only"}><input type="checkbox" checked={viewOnce} disabled={!viewOnceEligible} onChange={(event) => setViewOnce(event.target.checked)} /><Eye aria-hidden="true" /><span>View once</span></label>}
-                  {file && (filePreviewIsPdf || filePreviewIsDocx) && <button type="button" className="file-preview-action" disabled={!filePreviewUrl} onClick={() => setDocumentPreview({
-                    url: filePreviewUrl,
-                    name: file.name,
-                    type: filePreviewIsDocx ? "docx" : "pdf",
-                    file: filePreviewIsDocx ? file : undefined,
-                  })}><Eye aria-hidden="true" />Preview</button>}
-                  <button onClick={() => { setFile(null); setViewOnce(false); setVoiceBlob(null); if (fileInput.current) fileInput.current.value = ""; }} aria-label="Remove attachment"><X aria-hidden="true" /></button>
+                {(files.length > 0 || voiceBlob) && <div className="file-preview">
+                  <div className="file-preview-list">
+                    {files.map((selectedFile, index) => {
+                      const fileDetails = {
+                        attachment_content_type: selectedFile.type,
+                        attachment_name: selectedFile.name,
+                      };
+                      const previewUrl = filePreviewUrls[index];
+                      const isImage = selectedFile.type.startsWith("image/");
+                      const isVideo = selectedFile.type.startsWith("video/");
+                      const isPdf = isPdfAttachment(fileDetails);
+                      const isDocx = isDocxAttachment(fileDetails);
+                      return (
+                        <div className="file-preview-item" key={`${selectedFile.name}-${selectedFile.lastModified}-${index}`}>
+                          {previewUrl && isVideo
+                            ? <video className="file-preview-media" src={previewUrl} muted playsInline />
+                            : previewUrl && isImage
+                              ? <img className="file-preview-media" src={previewUrl} alt={`Preview of ${selectedFile.name}`} />
+                              : <File className="file-preview-file-icon" aria-hidden="true" />}
+                          <span className="file-preview-name" title={selectedFile.name}>{selectedFile.name}</span>
+                          {(isPdf || isDocx) && <button type="button" className="file-preview-action" disabled={!previewUrl} onClick={() => setDocumentPreview({
+                            url: previewUrl,
+                            name: selectedFile.name,
+                            type: isDocx ? "docx" : "pdf",
+                            file: isDocx ? selectedFile : undefined,
+                          })}><Eye aria-hidden="true" />Preview</button>}
+                          <button type="button" className="file-preview-remove" onClick={() => { setFiles((current) => current.filter((_, selectedIndex) => selectedIndex !== index)); setViewOnce(false); }} aria-label={`Remove ${selectedFile.name}`}><X aria-hidden="true" /></button>
+                        </div>
+                      );
+                    })}
+                    {voiceBlob && <div className="file-preview-item">
+                      <Mic aria-hidden="true" />
+                      <span className="file-preview-name">Voice note ready to send</span>
+                      <button type="button" className="file-preview-remove" onClick={() => setVoiceBlob(null)} aria-label="Remove voice note"><X aria-hidden="true" /></button>
+                    </div>}
+                  </div>
+                  {files.length > 0 && <div className="file-preview-footer">
+                    <label className="view-once-toggle" title={viewOnceEligible ? "This photo or video can be opened once per recipient" : files.length > 1 ? "View once is available for one photo or video at a time" : "View once supports photos and videos only"}><input type="checkbox" checked={viewOnce} disabled={!viewOnceEligible} onChange={(event) => setViewOnce(event.target.checked)} /><Eye aria-hidden="true" /><span>View once</span></label>
+                    <span>{files.length}/10 files · {(files.reduce((size, selectedFile) => size + selectedFile.size, 0) / (1024 * 1024)).toFixed(1)} MB / 25 MB</span>
+                  </div>}
                 </div>}
                 <form className="composer" onSubmit={sendMessage}>
-                  <input ref={fileInput} type="file" hidden onChange={selectAttachment} />
-                  <button type="button" className="composer-action" onClick={() => fileInput.current.click()} aria-label="Attach a file" title="Attach a file"><Paperclip aria-hidden="true" /></button>
+                  <input ref={fileInput} type="file" hidden multiple onChange={selectAttachment} />
+                  <button type="button" className="composer-action" onClick={() => fileInput.current.click()} aria-label="Attach files" title="Attach up to 10 files (25 MB total)"><Paperclip aria-hidden="true" /></button>
                   <div className="emoji-picker-container" ref={emojiPickerRef}>
                     <button type="button" className="composer-action" onClick={() => setEmojiPickerOpen((open) => !open)} aria-label="Choose emoji" title="Choose emoji" aria-expanded={emojiPickerOpen}><Smile aria-hidden="true" /></button>
                     {emojiPickerOpen && <div className="emoji-picker-popover" role="dialog" aria-label="Emoji picker">
@@ -1290,7 +1379,7 @@ export default function App() {
                       </Suspense>
                     </div>}
                   </div>
-                  <textarea ref={textarea} rows="1" value={messageText} onChange={(event) => { setMessageText(event.target.value); event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 120)}px`; }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); } }} placeholder={file ? "Add a message with this file..." : "Write something nice..."} aria-label="Message" />
+                  <textarea ref={textarea} rows="1" value={messageText} onChange={(event) => { setMessageText(event.target.value); event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 120)}px`; }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); } }} placeholder={files.length === 1 ? `Add a message with ${file.name}...` : files.length > 1 ? `Add a message with ${files.length} files...` : "Write something nice..."} aria-label="Message" />
                   <div className="composer-tools"><button type="button" className="composer-action" onClick={toggleRecording} aria-label={recording ? "Stop recording" : "Record a voice note"} title={recording ? "Stop recording" : "Record a voice note"}>{recording ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}</button><button className="send-button" type="submit" disabled={busy} aria-label="Send message" title="Send message"><Send aria-hidden="true" /></button></div>
                 </form>
                 <div className="composer-hint">Press <kbd>Enter</kbd> to send <span>·</span> <kbd>Shift + Enter</kbd> for a new line</div>

@@ -16,6 +16,7 @@ from .models import (
     Conversation,
     ConversationRead,
     Message,
+    MessageAttachment,
     MessageHiddenForUser,
     MessageViewedBy,
     Reaction,
@@ -226,6 +227,10 @@ class ChatApiTests(TestCase):
         self.assertEqual(attached.status_code, 201)
         self.assertEqual(attached.json()["message"]["attachment_name"], "hello.txt")
         self.assertEqual(
+            [item["name"] for item in attached.json()["message"]["attachments"]],
+            ["hello.txt"],
+        )
+        self.assertEqual(
             attached.json()["message"]["attachment_content_type"], "text/plain"
         )
         attachment_url = attached.json()["message"]["attachment"]
@@ -344,6 +349,89 @@ class ChatApiTests(TestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["message"]["attachment_name"], filename)
+
+    def test_message_supports_multiple_attachments_and_cleans_them_up_on_delete(self):
+        conversation = Conversation.objects.create()
+        conversation.members.add(self.alice, self.bob)
+        endpoint = f"/api/conversations/{conversation.id}/messages/send/"
+        uploads = [
+            SimpleUploadedFile(
+                "first.txt", b"first", content_type="text/plain"
+            ),
+            SimpleUploadedFile(
+                "second.txt", b"second", content_type="text/plain"
+            ),
+        ]
+
+        response = self.client.post(endpoint, {"files": uploads})
+
+        self.assertEqual(response.status_code, 201)
+        message = response.json()["message"]
+        self.assertEqual(len(message["attachments"]), 2)
+        self.assertEqual(message["attachment"], message["attachments"][0]["url"])
+        self.assertEqual(
+            [attachment["name"] for attachment in message["attachments"]],
+            ["first.txt", "second.txt"],
+        )
+        attachment_paths = []
+        for attachment, content in zip(message["attachments"], (b"first", b"second")):
+            downloaded = self.client.get(attachment["url"])
+            self.assertEqual(downloaded.status_code, 200)
+            self.assertEqual(b"".join(downloaded.streaming_content), content)
+            downloaded.close()
+            attachment_paths.append(
+                MessageAttachment.objects.get(id=attachment["id"]).file.path
+            )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            deleted = self.client.post(
+                f"/api/messages/{message['id']}/delete/",
+                data='{"scope":"everyone"}',
+                content_type="application/json",
+            )
+
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.json()["message"]["attachments"], [])
+        self.assertTrue(all(not os.path.exists(path) for path in attachment_paths))
+
+    def test_multi_attachment_upload_limits_and_view_once_restriction(self):
+        conversation = Conversation.objects.create()
+        conversation.members.add(self.alice, self.bob)
+        endpoint = f"/api/conversations/{conversation.id}/messages/send/"
+        too_many_files = [
+            SimpleUploadedFile(f"{index}.txt", b"x", content_type="text/plain")
+            for index in range(11)
+        ]
+        response = self.client.post(endpoint, {"files": too_many_files})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("up to 10", response.json()["error"])
+
+        with patch("chat.views.MAX_UPLOAD_SIZE", 5):
+            response = self.client.post(
+                endpoint,
+                {
+                    "files": [
+                        SimpleUploadedFile("one.txt", b"123", content_type="text/plain"),
+                        SimpleUploadedFile("two.txt", b"456", content_type="text/plain"),
+                    ]
+                },
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("total 25 MB", response.json()["error"])
+
+        response = self.client.post(
+            endpoint,
+            {
+                "files": [
+                    SimpleUploadedFile("one.png", b"one", content_type="image/png"),
+                    SimpleUploadedFile("two.png", b"two", content_type="image/png"),
+                ],
+                "is_view_once": "true",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("View once", response.json()["error"])
+        self.assertFalse(Message.objects.filter(conversation=conversation).exists())
 
     def test_conversation_membership_is_required_to_read_messages(self):
         conversation = Conversation.objects.create()
@@ -546,6 +634,12 @@ class ChatApiTests(TestCase):
             attachment_name="delete.txt",
         )
         attachment_path = message.attachment.path
+        related_attachment = MessageAttachment.objects.create(
+            message=message,
+            file=SimpleUploadedFile("delete-related.txt", b"private related"),
+            name="delete-related.txt",
+        )
+        related_attachment_path = related_attachment.file.path
 
         with self.captureOnCommitCallbacks(execute=True):
             response = self.client.post(
@@ -558,6 +652,7 @@ class ChatApiTests(TestCase):
         self.assertFalse(get_user_model().objects.filter(username="alice").exists())
         self.assertFalse(Message.objects.filter(conversation=conversation).exists())
         self.assertFalse(os.path.exists(attachment_path))
+        self.assertFalse(os.path.exists(related_attachment_path))
 
     def test_delete_for_me_is_private_and_delete_for_everyone_updates_group(self):
         direct = Conversation.objects.create()
