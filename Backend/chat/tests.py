@@ -210,6 +210,58 @@ class ChatApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_conversation_sync_version_changes_with_message_updates(self):
+        conversation = Conversation.objects.create()
+        conversation.members.add(self.alice, self.bob)
+        sync_url = f"/api/conversations/{conversation.id}/sync/"
+
+        initial = self.client.get(sync_url)
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.json()["sync_version"], 0)
+
+        sent = self.client.post(
+            f"/api/conversations/{conversation.id}/messages/send/",
+            {"text": "Sync me"},
+        )
+        self.assertEqual(sent.status_code, 201)
+        message = sent.json()["message"]
+        current = self.client.get(sync_url)
+        self.assertEqual(current.json()["sync_version"], 1)
+
+        snapshot = self.client.get(
+            f"/api/conversations/{conversation.id}/messages/"
+        )
+        self.assertEqual(snapshot.json()["sync_version"], 1)
+
+        deleted = self.client.post(
+            f"/api/messages/{message['id']}/delete/",
+            data='{"scope":"everyone"}',
+            content_type="application/json",
+        )
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(self.client.get(sync_url).json()["sync_version"], 2)
+
+        self.client.force_login(self.carol)
+        self.assertEqual(self.client.get(sync_url).status_code, 404)
+
+    def test_conversation_sync_states_only_include_the_current_users_chats(self):
+        conversation = Conversation.objects.create()
+        conversation.members.add(self.alice, self.bob)
+
+        response = self.client.get("/api/conversations/sync/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["conversations"],
+            [{"id": conversation.id, "sync_version": 0}],
+        )
+
+        self.client.force_login(self.carol)
+        self.assertEqual(
+            self.client.get("/api/conversations/sync/").json()["conversations"],
+            [],
+        )
+
     def test_messages_support_replies_attachments_and_toggle_reactions(self):
         conversation = Conversation.objects.create()
         conversation.members.add(self.alice, self.bob)

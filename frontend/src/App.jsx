@@ -36,6 +36,12 @@ import ProfilePage from "./ProfilePage.jsx";
 import SettingsPage from "./SettingsPage.jsx";
 import ProtectedAsset from "./ProtectedAsset.jsx";
 import { apiFetch, apiUrl, authenticate, clearTokens, logoutApi } from "./api.js";
+import {
+  cacheAttachment,
+  clearUserAttachmentCaches,
+  getCachedAttachment,
+  synchronizeAttachmentCache,
+} from "./attachmentCache.js";
 
 const EmojiPicker = lazy(() => import("emoji-picker-react"));
 const REACTIONS = ["❤️", "👍", "😂", "😮", "✨"];
@@ -117,6 +123,8 @@ function shortTime(iso) {
 function MessageAttachmentView({
   attachment,
   voiceNote,
+  userId,
+  conversationId,
   onImagePreview,
   onDocumentPreview,
   onDownload,
@@ -129,12 +137,12 @@ function MessageAttachmentView({
   };
 
   if (voiceNote) {
-    return <ProtectedAsset as="audio" className="message-attachment audio" src={url} controls />;
+    return <ProtectedAsset as="audio" className="message-attachment audio" src={url} userId={userId} conversationId={conversationId} controls />;
   }
   if (VIEW_ONCE_MEDIA_TYPES.has(contentType)) {
     return contentType.startsWith("video/")
-      ? <ProtectedAsset as="video" className="message-media-video" controls preload="metadata" src={url} />
-      : <button type="button" className="message-media-image" onClick={() => onImagePreview({ src: url, alt: label })} aria-label={`Preview ${label}`}><ProtectedAsset src={url} alt="" loading="lazy" decoding="async" /></button>;
+      ? <ProtectedAsset as="video" className="message-media-video" controls preload="metadata" src={url} userId={userId} conversationId={conversationId} />
+      : <button type="button" className="message-media-image" onClick={() => onImagePreview({ src: url, alt: label })} aria-label={`Preview ${label}`}><ProtectedAsset src={url} alt="" userId={userId} conversationId={conversationId} loading="lazy" decoding="async" /></button>;
   }
   if (isPdfAttachment(fileDetails)) {
     return (
@@ -149,6 +157,8 @@ function MessageAttachmentView({
                 as="iframe"
                 className="pdf-page-preview"
                 src={`${url}#page=1&toolbar=0&navpanes=0&scrollbar=0`}
+                userId={userId}
+                conversationId={conversationId}
                 title={`First page preview of ${label}`}
                 loading="lazy"
                 tabIndex="-1"
@@ -248,6 +258,7 @@ export default function App() {
   const [people, setPeople] = useState([]);
   const [active, setActive] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [messagesConversationId, setMessagesConversationId] = useState(null);
   const [reply, setReply] = useState(null);
   const [query, setQuery] = useState("");
   const [peopleQuery, setPeopleQuery] = useState("");
@@ -286,6 +297,10 @@ export default function App() {
   const textarea = useRef(null);
   const recorder = useRef(null);
   const scrollToBottomRef = useRef(false);
+  const activeConversationIdRef = useRef(null);
+  const syncVersionsRef = useRef(new Map());
+  const conversationVersionsRef = useRef(new Map());
+  const attachmentCacheErrorRef = useRef(false);
   const file = files[0] || null;
   const viewOnceEligible = files.length === 1
     && VIEW_ONCE_MEDIA_TYPES.has(files[0].type);
@@ -317,6 +332,21 @@ export default function App() {
     return data;
   }
 
+  function applyMessageSnapshot(conversationId, data) {
+    if (activeConversationIdRef.current !== conversationId) return false;
+    syncVersionsRef.current.set(conversationId, data.sync_version);
+    conversationVersionsRef.current.set(conversationId, data.sync_version);
+    setMessagesConversationId(conversationId);
+    setMessages(data.messages);
+    return true;
+  }
+
+  function rememberConversationVersions(items) {
+    conversationVersionsRef.current = new Map(
+      items.map((conversation) => [conversation.id, conversation.sync_version]),
+    );
+  }
+
   function notify(message) {
     setToast(message);
     window.clearTimeout(notify.timeout);
@@ -325,6 +355,7 @@ export default function App() {
 
   async function refreshConversations() {
     const data = await request("/api/conversations/");
+    rememberConversationVersions(data.conversations);
     setConversations(data.conversations);
     return data.conversations;
   }
@@ -334,6 +365,7 @@ export default function App() {
       request("/api/conversations/"),
       request("/api/users/"),
     ]);
+    rememberConversationVersions(conversationData.conversations);
     setConversations(conversationData.conversations);
     setPeople(peopleData.users);
   }
@@ -390,6 +422,11 @@ export default function App() {
   }
 
   function clearAuthState() {
+    if (currentUser?.id) {
+      clearUserAttachmentCaches(currentUser.id).catch(() => {
+        notify("Could not clear locally cached attachments.");
+      });
+    }
     clearTokens();
     localStorage.removeItem("crushchat:locked");
     setCurrentUser(null);
@@ -397,11 +434,21 @@ export default function App() {
     setConversations([]);
     setPeople([]);
     setMessages([]);
+    setMessagesConversationId(null);
+    setActive(null);
+    activeConversationIdRef.current = null;
   }
 
   async function downloadAttachment(url, name) {
     try {
-      const response = await apiFetch(`${url}?download=1`);
+      const cached = currentUser?.id && active?.id
+        ? await getCachedAttachment(currentUser.id, active.id, url)
+        : null;
+      const response = cached || (
+        currentUser?.id && active?.id
+          ? await cacheAttachment(currentUser.id, active.id, url)
+          : await apiFetch(url)
+      );
       if (!response.ok) throw new Error("Could not download this attachment.");
       const objectUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
@@ -482,22 +529,73 @@ export default function App() {
   }, [messages]);
 
   useEffect(() => {
-    if (!active || page !== "chat" || appLocked) return undefined;
-    const interval = window.setInterval(async () => {
-      if (document.visibilityState !== "visible") return;
+    if (!currentUser || page !== "chat" || appLocked) return undefined;
+    const conversationId = active?.id;
+    let cancelled = false;
+    let inFlight = false;
+    const synchronize = async () => {
+      if (cancelled || inFlight || document.visibilityState !== "visible") return;
+      inFlight = true;
       try {
-        const [messageData, conversationData] = await Promise.all([
-          request(`/api/conversations/${active.id}/messages/`),
-          request("/api/conversations/"),
-        ]);
-        setMessages(messageData.messages);
-        setConversations(conversationData.conversations);
+        const syncData = await request("/api/conversations/sync/");
+        if (cancelled) return;
+        const serverVersions = new Map(
+          syncData.conversations.map(({ id, sync_version }) => [id, sync_version]),
+        );
+        const knownVersions = conversationVersionsRef.current;
+        const activeVersionChanged = conversationId !== undefined
+          && knownVersions.has(conversationId)
+          && serverVersions.get(conversationId) !== knownVersions.get(conversationId);
+        const listChanged = serverVersions.size !== knownVersions.size
+          || [...serverVersions].some(([id, version]) => knownVersions.get(id) !== version);
+        if (!listChanged) return;
+
+        await refreshConversations();
+        if (
+          activeVersionChanged
+          && !cancelled
+          && activeConversationIdRef.current === conversationId
+        ) {
+          const messageData = await request(`/api/conversations/${conversationId}/messages/`);
+          applyMessageSnapshot(conversationId, messageData);
+        }
       } catch (error) {
-        notify(error.message);
+        if (!cancelled) notify(error.message);
+      } finally {
+        inFlight = false;
       }
-    }, 5000);
-    return () => window.clearInterval(interval);
-  }, [active?.id, page, appLocked]);
+    };
+    const interval = window.setInterval(synchronize, 4000);
+    document.addEventListener("visibilitychange", synchronize);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", synchronize);
+    };
+  }, [active?.id, currentUser?.id, page, appLocked]);
+
+  useEffect(() => {
+    if (
+      !currentUser?.id
+      || !active?.id
+      || messagesConversationId !== active.id
+      || appLocked
+    ) return undefined;
+    let cancelled = false;
+    synchronizeAttachmentCache(currentUser.id, active.id, messages)
+      .then(() => {
+        attachmentCacheErrorRef.current = false;
+      })
+      .catch(() => {
+        if (!cancelled && !attachmentCacheErrorRef.current) {
+          attachmentCacheErrorRef.current = true;
+          notify("Some attachments could not be saved locally.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, active?.id, messagesConversationId, messages, appLocked]);
 
   useEffect(() => {
     if (!viewOnceViewer) return undefined;
@@ -546,7 +644,14 @@ export default function App() {
         if (documentPreview.file) {
           content = await documentPreview.file.arrayBuffer();
         } else {
-          const response = await apiFetch(documentPreview.url);
+          const cached = currentUser?.id && active?.id
+            ? await getCachedAttachment(currentUser.id, active.id, documentPreview.url)
+            : null;
+          const response = cached || (
+            currentUser?.id && active?.id
+              ? await cacheAttachment(currentUser.id, active.id, documentPreview.url)
+              : await apiFetch(documentPreview.url)
+          );
           if (!response.ok) throw new Error("Could not load this document.");
           content = await response.arrayBuffer();
         }
@@ -590,7 +695,10 @@ export default function App() {
   }
 
   async function selectConversation(conversation) {
+    activeConversationIdRef.current = conversation.id;
     setActive(conversation);
+    setMessagesConversationId(null);
+    setMessages([]);
     scrollToBottomRef.current = true;
     setReply(null);
     setEmojiPickerOpen(false);
@@ -602,8 +710,9 @@ export default function App() {
     setMobilePane("chat");
     try {
       const data = await request(`/api/conversations/${conversation.id}/messages/`);
+      if (activeConversationIdRef.current !== conversation.id) return;
       scrollToBottomRef.current = true;
-      setMessages(data.messages);
+      applyMessageSnapshot(conversation.id, data);
       await refreshConversations();
     } catch (error) {
       notify(error.message);
@@ -787,7 +896,7 @@ export default function App() {
       setViewOnceViewer({ url, type: media.type });
       const data = await request(`/api/conversations/${active.id}/messages/`);
       scrollToBottomRef.current = false;
-      setMessages(data.messages);
+      applyMessageSnapshot(active.id, data);
     } catch (error) {
       notify(error.message);
     }
@@ -1297,6 +1406,8 @@ export default function App() {
                                   key={attachment.id ?? attachment.url}
                                   attachment={attachment}
                                   voiceNote={message.is_voice_note}
+                                  userId={currentUser.id}
+                                  conversationId={active.id}
                                   onImagePreview={setImagePreview}
                                   onDocumentPreview={setDocumentPreview}
                                   onDownload={downloadAttachment}
@@ -1422,7 +1533,7 @@ export default function App() {
       {imagePreview && <div className="image-preview-backdrop">
         <section className="image-preview-panel" role="dialog" aria-modal="true" aria-label="Image preview">
           <button className="icon-button image-preview-close" onClick={() => setImagePreview(null)} aria-label="Close image preview" autoFocus><X aria-hidden="true" /></button>
-          <ProtectedAsset className="image-preview-media" src={imagePreview.src} alt={imagePreview.alt} />
+          <ProtectedAsset className="image-preview-media" src={imagePreview.src} alt={imagePreview.alt} userId={currentUser?.id} conversationId={active?.id} />
         </section>
       </div>}
       {documentPreview && <div className="document-preview-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setDocumentPreview(null); }}>
@@ -1438,7 +1549,7 @@ export default function App() {
               {documentPreviewError && <p className="document-preview-error" role="alert">{documentPreviewError}</p>}
               <div className="document-preview-docx" ref={documentPreviewContent} />
             </div>
-            : <ProtectedAsset as="iframe" className="document-preview-frame" src={documentPreview.url} title={documentPreview.name} />}
+            : <ProtectedAsset as="iframe" className="document-preview-frame" src={documentPreview.url} title={documentPreview.name} userId={currentUser?.id} conversationId={active?.id} />}
         </section>
       </div>}
       {deletePrompt && <div className="message-action-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDeletePrompt(null); }}>

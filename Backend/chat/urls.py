@@ -26,6 +26,11 @@ urlpatterns = [
     path("api/app/unlock/", views.unlock_app, name="api-unlock-app"),
     path("api/conversations/read-all/", views.mark_all_read, name="api-mark-all-read"),
     path("api/locked-messages/", views.locked_messages, name="api-locked-messages"),
+    path(
+        "api/conversations/sync/",
+        views.conversation_sync_states,
+        name="api-conversation-sync-states",
+    ),
     path("api/conversations/", views.conversations, name="api-conversations"),
     path("api/conversations/direct/", views.create_direct, name="api-create-direct"),
     path("api/conversations/group/", views.create_group, name="api-create-group"),
@@ -33,6 +38,11 @@ urlpatterns = [
         "api/conversations/<int:conversation_id>/messages/",
         views.messages,
         name="api-messages",
+    ),
+    path(
+        "api/conversations/<int:conversation_id>/sync/",
+        views.conversation_sync,
+        name="api-conversation-sync",
     ),
     path(
         "api/conversations/<int:conversation_id>/messages/send/",

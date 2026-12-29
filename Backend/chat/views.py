@@ -13,7 +13,7 @@ from django.contrib.auth.views import LoginView
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 from django.http import FileResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404, redirect, render
@@ -429,6 +429,7 @@ def _conversation_payload(conversation, user):
     ).exists()
     return {
         "id": conversation.id,
+        "sync_version": conversation.sync_version,
         "title": title,
         "initials": initials,
         "is_group": conversation.is_group,
@@ -454,6 +455,12 @@ def _conversation_payload(conversation, user):
     }
 
 
+def _bump_conversation_sync(conversation_id):
+    Conversation.objects.filter(id=conversation_id).update(
+        sync_version=F("sync_version") + 1
+    )
+
+
 @login_required
 @require_GET
 def users(request):
@@ -469,6 +476,15 @@ def users(request):
 @require_GET
 def conversations(request):
     items = Conversation.objects.filter(members=request.user).distinct()
+
+
+@login_required
+@require_GET
+def conversation_sync_states(request):
+    states = Conversation.objects.filter(members=request.user).values(
+        "id", "sync_version"
+    )
+    return JsonResponse({"conversations": list(states)})
     return JsonResponse(
         {"conversations": [_conversation_payload(item, request.user) for item in items]}
     )
@@ -575,7 +591,19 @@ def messages(request, conversation_id):
             group["user_ids"].append(reaction.user_id)
         message.reactions_payload = list(reaction_groups.values())
         payload.append(_message_payload(message, request.user.id))
-    return JsonResponse({"messages": payload})
+    return JsonResponse(
+        {"messages": payload, "sync_version": conversation.sync_version}
+    )
+
+
+@login_required
+@require_GET
+def conversation_sync(request, conversation_id):
+    conversation = get_object_or_404(
+        Conversation.objects.filter(members=request.user),
+        id=conversation_id,
+    )
+    return JsonResponse({"sync_version": conversation.sync_version})
 
 
 @login_required
@@ -627,6 +655,7 @@ def send_message(request, conversation_id):
                 preview=preview,
             )
         conversation.save(update_fields=["updated_at"])
+        _bump_conversation_sync(conversation.id)
     message.reactions_payload = []
     return JsonResponse({"message": _message_payload(message, request.user.id)}, status=201)
 
@@ -650,6 +679,7 @@ def react(request, message_id):
     )
     if not created:
         reaction.delete()
+    _bump_conversation_sync(message.conversation_id)
     groups = {}
     for item in message.reactions.all():
         group = groups.setdefault(
@@ -676,6 +706,7 @@ def delete_message(request, message_id):
             message=message, user=request.user
         )
         LockedMessage.objects.filter(message=message, user=request.user).delete()
+        _bump_conversation_sync(message.conversation_id)
         return JsonResponse({"deleted_for": "me"})
     if message.sender_id != request.user.id:
         return _error("Only the sender can delete a message for everyone.", 403)
@@ -716,6 +747,7 @@ def delete_message(request, message_id):
         MessageViewedBy.objects.filter(message=message).delete()
         for storage, name in media_refs:
             transaction.on_commit(lambda storage=storage, name=name: storage.delete(name))
+        _bump_conversation_sync(message.conversation_id)
 
     return JsonResponse(
         {
@@ -765,6 +797,7 @@ def view_once_attachment(request, message_id):
     if not created:
         media_file.close()
         return _error("This view-once media has already been opened.", 410)
+    _bump_conversation_sync(message.conversation_id)
 
     response = FileResponse(
         media_file,
@@ -1006,6 +1039,11 @@ def delete_account(request):
     messages_to_delete = Message.objects.filter(
         Q(sender=user) | Q(conversation__in=direct_conversations)
     ).distinct()
+    affected_conversations = list(
+        Conversation.objects.filter(messages__in=messages_to_delete)
+        .distinct()
+        .values_list("id", flat=True)
+    )
     file_refs = [
         (message.attachment.storage, message.attachment.name)
         for message in messages_to_delete.exclude(attachment="")
@@ -1018,6 +1056,8 @@ def delete_account(request):
     )
 
     with transaction.atomic():
+        for conversation_id in affected_conversations:
+            _bump_conversation_sync(conversation_id)
         messages_to_delete.delete()
         logout(request)
         user.delete()
@@ -1107,6 +1147,7 @@ def toggle_message_lock(request, message_id):
     )
     if not created:
         lock.delete()
+    _bump_conversation_sync(message.conversation_id)
     return JsonResponse(
         {
             "locked": created,

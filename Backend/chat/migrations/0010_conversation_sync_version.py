@@ -1,0 +1,16 @@
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+
+    dependencies = [
+        ("chat", "0009_messageattachment"),
+    ]
+
+    operations = [
+        migrations.AddField(
+            model_name="conversation",
+            name="sync_version",
+            field=models.PositiveBigIntegerField(default=0),
+        ),
+    ]
