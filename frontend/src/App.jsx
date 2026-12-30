@@ -1522,13 +1522,13 @@ export default function App() {
                           {REACTIONS.map((emoji) => <button key={emoji} type="button" aria-label={`React ${emoji}`} onClick={() => { toggleReaction(message.id, emoji); setMobileReactionFor(null); }}>{emoji}</button>)}
                           <button type="button" aria-label="Reply to message" onClick={() => { setReply(message); setMobileReactionFor(null); }}><Reply aria-hidden="true" /></button>
                         </div>}
-                        <div className="message-meta">{(message.mine || active.is_group) && <strong>{message.mine ? "You" : message.sender.name}</strong>}<time>{shortTime(message.created_at)}</time><MessageStatusTicks message={message} />{message.send_status && <span className="message-send-status" role="status" title={message.send_error}>{message.send_status === "sending" ? "Sending…" : <>Not sent · <button type="button" onClick={() => uploadOutgoingMessage(message.client_id)}>Retry</button></>}</span>}</div>
+                        <div className="message-meta">{(message.mine || active.is_group) && <strong>{message.mine ? "You" : message.sender.name}</strong>}<time>{shortTime(message.created_at)}</time>{message.send_status && <span className="message-send-status" role="status" title={message.send_error}>{message.send_status === "sending" ? "Sending…" : <>Not sent · <button type="button" onClick={() => uploadOutgoingMessage(message.client_id)}>Retry</button></>}</span>}</div>
                         {message.is_deleted_for_everyone ? (
                           <div className="deleted-message"><Trash2 aria-hidden="true" /><span>{message.mine ? "You deleted this message" : "This message was deleted"}</span></div>
                         ) : (
                           <>
-                            {message.reply ? (
-                              <div className="message-bubble message-bubble-with-reply">
+                            <div className="message-bubble message-bubble-message">
+                              {message.reply && <>
                                 <button className="message-reply" onClick={() => scrollToMessage(message.reply.id)} title="Jump to replied message">
                                   <strong>{message.reply.sender}</strong>
                                   <span>{message.reply.text || (message.reply.view_once ? "View-once media" : "Attachment")}</span>
@@ -1536,39 +1536,41 @@ export default function App() {
                                 {message.locked
                                   ? <div className="locked-message-bubble"><LockKeyhole aria-hidden="true" /><span>This message is locked</span></div>
                                   : message.text && <div className="message-reply-text">{message.text}</div>}
-                              </div>
-                            ) : message.locked
-                              ? <div className="locked-message-bubble"><LockKeyhole aria-hidden="true" /><span>This message is locked</span></div>
-                              : message.text && <div className="message-bubble">{message.text}</div>}
-                            {!message.locked && message.view_once && <div className="view-once-card">
-                              <span className="view-once-icon">{message.view_once_media_type === "video" ? <Video aria-hidden="true" /> : <Image aria-hidden="true" />}</span>
-                              <span className="view-once-copy"><strong>View-once {message.view_once_media_type}</strong><small>{message.mine ? "Sent to this chat" : message.view_once_opened ? "Already opened" : "Disappears after you open it"}</small></span>
-                              {!message.mine && message.view_once_available && <button className="view-once-open" onClick={() => openViewOnce(message.id)}><Eye aria-hidden="true" />Open</button>}
-                            </div>}
-                            {!message.locked && !message.view_once && (
-                              (message.attachments?.length
-                                ? message.attachments
-                                : message.attachment
-                                  ? [{
-                                    url: message.attachment,
-                                    name: message.attachment_name,
-                                    content_type: message.attachment_content_type,
-                                    preview: message.attachment_preview,
-                                  }]
-                                  : []
-                              ).map((attachment) => (
-                                <MessageAttachmentView
-                                  key={attachment.id ?? attachment.url}
-                                  attachment={attachment}
-                                  voiceNote={message.is_voice_note}
-                                  userId={currentUser.id}
-                                  conversationId={active.id}
-                                  onImagePreview={setImagePreview}
-                                  onDocumentPreview={setDocumentPreview}
-                                  onDownload={downloadAttachment}
-                                />
-                              ))
-                            )}
+                              </>}
+                              {!message.reply && (message.locked
+                                ? <div className="locked-message-bubble"><LockKeyhole aria-hidden="true" /><span>This message is locked</span></div>
+                                : message.text)}
+                              {!message.locked && message.view_once && <div className="view-once-card">
+                                <span className="view-once-icon">{message.view_once_media_type === "video" ? <Video aria-hidden="true" /> : <Image aria-hidden="true" />}</span>
+                                <span className="view-once-copy"><strong>View-once {message.view_once_media_type}</strong><small>{message.mine ? "Sent to this chat" : message.view_once_opened ? "Already opened" : "Disappears after you open it"}</small></span>
+                                {!message.mine && message.view_once_available && <button className="view-once-open" onClick={() => openViewOnce(message.id)}><Eye aria-hidden="true" />Open</button>}
+                              </div>}
+                              {!message.locked && !message.view_once && (
+                                (message.attachments?.length
+                                  ? message.attachments
+                                  : message.attachment
+                                    ? [{
+                                      url: message.attachment,
+                                      name: message.attachment_name,
+                                      content_type: message.attachment_content_type,
+                                      preview: message.attachment_preview,
+                                    }]
+                                    : []
+                                ).map((attachment) => (
+                                  <MessageAttachmentView
+                                    key={attachment.id ?? attachment.url}
+                                    attachment={attachment}
+                                    voiceNote={message.is_voice_note}
+                                    userId={currentUser.id}
+                                    conversationId={active.id}
+                                    onImagePreview={setImagePreview}
+                                    onDocumentPreview={setDocumentPreview}
+                                    onDownload={downloadAttachment}
+                                  />
+                                ))
+                              )}
+                              <MessageStatusTicks message={message} />
+                            </div>
                             {message.reactions.length > 0 && <div className="message-reactions">{message.reactions.map((reaction) => <button className={`reaction-chip ${reaction.mine ? "mine" : ""}`} key={reaction.emoji} onClick={() => toggleReaction(message.id, reaction.emoji)}>{reaction.emoji} {reaction.count}</button>)}</div>}
                           </>
                         )}

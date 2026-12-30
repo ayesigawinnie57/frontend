@@ -125,6 +125,8 @@ button { cursor: pointer; }
 .mine .message-meta { margin-right: 3px; }
 .message-bubble { padding: 10px 13px; border-radius: 4px 15px 15px 15px; background: #f6f5f7; color: #494653; font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mine .message-bubble { border-radius: 15px 4px 15px 15px; background: #7657dc; color: #fff; }
+.message-bubble-message { position: relative; width: fit-content; max-width: 100%; min-width: 40px; padding: 10px 31px 24px 13px; }
+.message-bubble-message > .message-status-ticks { position: absolute; right: 8px; bottom: 5px; }
 .message-bubble-with-reply { min-width: 0; padding: 6px; white-space: normal; }
 .message-reply { display: flex; width: 100%; flex-direction: column; align-items: flex-start; gap: 4px; margin: 0 0 7px; padding: 7px 9px; border: 0; border-left: 3px solid #168c61; border-radius: 4px; background: #f0f2f1; color: #202c33; cursor: pointer; font: inherit; text-align: left; white-space: normal; }
 .message-reply strong { color: #168c61; font-size: 11px; }
