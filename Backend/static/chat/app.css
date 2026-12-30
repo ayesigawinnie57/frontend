@@ -21,8 +21,8 @@ button, input, textarea { font: inherit; }
 button { cursor: pointer; }
 .hidden { display: none !important; }
 
-.app-shell { display: flex; width: 100%; height: 100vh; min-height: 620px; overflow: hidden; background: #fff; }
-.sidebar { display: flex; flex: 0 0 310px; flex-direction: column; padding: 27px 19px 16px; border-right: 1px solid var(--line); background: #fbfaf9; }
+.app-shell { display: flex; width: 100%; height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; background: #fff; }
+.sidebar { display: flex; min-height: 0; flex: 0 0 310px; flex-direction: column; padding: 27px 19px 16px; border-right: 1px solid var(--line); background: #fbfaf9; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font: 800 21px "Manrope", sans-serif; letter-spacing: -1.1px; text-decoration: none; }
 .brand-mark { display: grid; width: 31px; height: 31px; place-items: center; border-radius: 11px 11px 11px 4px; background: var(--purple); color: #fff; font: 800 21px "Manrope", sans-serif; }
 .brand-light { color: #85818f; font-weight: 500; }
@@ -75,7 +75,7 @@ button { cursor: pointer; }
 .logout-button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px; border: 0; border-top: 1px solid var(--line); background: transparent; color: #9995a1; font-size: 10px; text-align: left; }
 .logout-button:hover { color: var(--purple); }
 
-.main-panel { position: relative; display: flex; min-width: 0; flex: 1; flex-direction: column; background: #fff; }
+.main-panel { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; background: #fff; }
 .topbar { display: flex; height: 68px; flex: 0 0 68px; align-items: center; justify-content: space-between; padding: 0 34px; border-bottom: 1px solid #f1eff2; }
 .breadcrumb { color: #aaa7b0; font-size: 11px; }
 .breadcrumb span { margin: 0 9px; color: #d7d4da; }
