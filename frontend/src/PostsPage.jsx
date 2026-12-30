@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   Download,
   Heart,
-  ImagePlus,
   MessageCircle,
   Repeat2,
+  Plus,
   Send,
   Share2,
 } from "lucide-react";
@@ -13,7 +13,7 @@ import { apiFetch, apiUrl } from "./api.js";
 export default function PostsPage({ currentUser, onMessage }) {
   const [posts, setPosts] = useState([]);
   const [text, setText] = useState("");
-  const [image, setImage] = useState("");
+  const [attachments, setAttachments] = useState([]);
   const imageInput = useRef(null);
 
   useEffect(() => {
@@ -27,30 +27,22 @@ export default function PostsPage({ currentUser, onMessage }) {
   }, []);
 
   function chooseImage(event) {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      event.target.value = "";
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => setImage(String(reader.result || ""));
-    reader.readAsDataURL(file);
+    const files = [...(event.target.files || [])].slice(0, 10);
+    setAttachments(files);
   }
 
   async function createPost(event) {
     event.preventDefault();
-    if (!text.trim() && !image) return;
-    const file = imageInput.current?.files?.[0];
+    if (!text.trim() && !attachments.length) return;
     const formData = new FormData();
     formData.append("text", text.trim());
-    if (file) formData.append("image", file);
+    attachments.forEach((file) => formData.append("files", file));
     const response = await apiFetch("/api/posts/", { method: "POST", body: formData });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "Could not create post.");
     setPosts((current) => [data, ...current]);
     setText("");
-    setImage("");
+    setAttachments([]);
     if (imageInput.current) imageInput.current.value = "";
   }
 
@@ -83,14 +75,40 @@ export default function PostsPage({ currentUser, onMessage }) {
   }
 
   async function sharePost(post) {
-    const shareData = {
-      title: `${post.author} on CrushChat`,
-      text: post.text || "Check out this post",
-      url: window.location.href,
-    };
     try {
-      if (navigator.share) await navigator.share(shareData);
-      else {
+      const shareData = {
+        title: `${post.author} on CrushChat`,
+        text: post.text || "Check out this post",
+        url: window.location.href,
+      };
+      let files = [];
+
+      if (post.image) {
+        const response = await apiFetch(post.image);
+        if (response.ok) {
+          const blob = await response.blob();
+          const extension = blob.type.split("/")[1]?.split("+")[0] || "jpg";
+          files = [new File([blob], `crushchat-post-${post.id}.${extension}`, {
+            type: blob.type,
+          })];
+        }
+      }
+
+      const nativeShareData = files.length ? { ...shareData, files } : shareData;
+      if (navigator.share && (!files.length || navigator.canShare?.({ files }))) {
+        await navigator.share(nativeShareData);
+      } else if (post.image) {
+        const response = await apiFetch(post.image);
+        if (response.ok) {
+          const blob = await response.blob();
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = `crushchat-post-${post.id}.${blob.type.split("/")[1] || "jpg"}`;
+          link.click();
+          URL.revokeObjectURL(url);
+        }
+      } else {
         await navigator.clipboard.writeText(`${shareData.text}\n${shareData.url}`);
       }
     } catch {
@@ -106,11 +124,11 @@ export default function PostsPage({ currentUser, onMessage }) {
       <div className="posts-content">
         <form className="post-composer" onSubmit={createPost}>
           <textarea value={text} onChange={(event) => setText(event.target.value)} maxLength="1000" rows="3" placeholder="Share something with your people..." aria-label="Post text" />
-          {image && <div className="post-composer-preview"><img src={image} alt="Post preview" /><button type="button" onClick={() => setImage("")} aria-label="Remove post image">Remove</button></div>}
+          {attachments.length > 0 && <div className="post-composer-preview"><span>{attachments.length} file{attachments.length === 1 ? "" : "s"} selected</span><button type="button" onClick={() => { setAttachments([]); if (imageInput.current) imageInput.current.value = ""; }} aria-label="Remove post files">Remove</button></div>}
           <div className="post-composer-actions">
-            <input ref={imageInput} type="file" accept="image/*" onChange={chooseImage} hidden />
-            <button type="button" className="settings-secondary" onClick={() => imageInput.current?.click()}><ImagePlus aria-hidden="true" />Photo</button>
-            <button type="submit" className="primary-button" disabled={!text.trim() && !image}><Send aria-hidden="true" />Post</button>
+            <input ref={imageInput} type="file" multiple onChange={chooseImage} hidden />
+            <button type="button" className="settings-secondary" onClick={() => imageInput.current?.click()} aria-label="Add files" title="Add files"><Plus aria-hidden="true" />Add files</button>
+            <button type="submit" className="primary-button" disabled={!text.trim() && !attachments.length}><Send aria-hidden="true" />Post</button>
           </div>
         </form>
         <div className="post-feed">

@@ -45,6 +45,7 @@ from .models import (
     MessageHiddenForUser,
     MessageViewedBy,
     Post,
+    PostAttachment,
     PostLike,
     PostRepost,
     Reaction,
@@ -297,6 +298,15 @@ def _post_payload(post, user):
         "avatar_url": author["avatar_url"],
         "text": post.text,
         "image": post.image.url if post.image else "",
+        "attachments": [
+            {
+                "id": attachment.id,
+                "name": attachment.name,
+                "content_type": attachment.content_type,
+                "url": attachment.file.url,
+            }
+            for attachment in post.attachments.all()
+        ],
         "created_at": post.created_at.isoformat(),
         "liked": post.likes.filter(user=user).exists(),
         "likes": post.likes.count(),
@@ -312,16 +322,25 @@ def posts(request):
         return JsonResponse({"posts": [_post_payload(post, request.user) for post in items]})
 
     text = request.POST.get("text", "").strip()
-    image = request.FILES.get("image")
-    if not text and not image:
-        return _error("Write something or choose a photo.")
+    files = request.FILES.getlist("files")
+    if not text and not files:
+        return _error("Write something or add files.")
     if len(text) > 1000:
         return _error("Posts must be 1000 characters or fewer.")
-    if image and not (image.content_type or "").startswith("image/"):
-        return _error("Post photos must be valid images.")
+    if len(files) > 10:
+        return _error("Add up to 10 files per post.")
+    if sum(file.size for file in files) > 25 * 1024 * 1024:
+        return _error("Post files must total 25 MB or less.")
     post = Post.objects.create(author=request.user, text=text)
-    if image:
-        post.image.save(image.name, image, save=True)
+    for upload in files:
+        PostAttachment.objects.create(
+            post=post,
+            file=upload,
+            name=upload.name,
+            content_type=upload.content_type or "",
+        )
+        if not post.image and (upload.content_type or "").startswith("image/"):
+            post.image.save(upload.name, upload, save=True)
     return JsonResponse(_post_payload(post, request.user), status=201)
 
 

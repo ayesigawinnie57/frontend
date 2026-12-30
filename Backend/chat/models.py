@@ -46,6 +46,15 @@ class Post(models.Model):
         return f"{self.author} · {self.created_at:%Y-%m-%d %H:%M}"
 
 
+class PostAttachment(models.Model):
+    post = models.ForeignKey(
+        Post, on_delete=models.CASCADE, related_name="attachments"
+    )
+    file = models.FileField(upload_to="posts/%Y/%m/", max_length=512)
+    name = models.CharField(max_length=255)
+    content_type = models.CharField(max_length=100, blank=True)
+
+
 class PostLike(models.Model):
     post = models.ForeignKey(Post, on_delete=models.CASCADE, related_name="likes")
     user = models.ForeignKey(
