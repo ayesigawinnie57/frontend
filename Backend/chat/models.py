@@ -55,6 +55,64 @@ class PostAttachment(models.Model):
     content_type = models.CharField(max_length=100, blank=True)
 
 
+class Event(models.Model):
+    post = models.OneToOneField(Post, on_delete=models.CASCADE, related_name="event")
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    cover = models.ImageField(upload_to="event_covers/%Y/%m/", blank=True, max_length=512)
+    event_date = models.DateField()
+    start_time = models.TimeField()
+    end_time = models.TimeField()
+    timezone = models.CharField(max_length=64, default="UTC")
+    location = models.CharField(max_length=255, blank=True)
+    online_url = models.URLField(blank=True)
+    visibility = models.CharField(max_length=32, default="public")
+    status = models.CharField(max_length=32, default="published")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class EventNotification(models.Model):
+    event = models.ForeignKey(
+        Event, on_delete=models.CASCADE, related_name="notifications"
+    )
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="event_notifications",
+    )
+    kind = models.CharField(max_length=32)
+    message = models.CharField(max_length=255)
+    is_read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["event", "recipient", "kind"],
+                name="unique_event_notification_per_recipient",
+            )
+        ]
+
+
+class EventAttendance(models.Model):
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="attendance")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="event_attendance"
+    )
+    status = models.CharField(max_length=16)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["event", "user"], name="unique_event_attendance_per_user"
+            )
+        ]
+
+
 class PostLike(models.Model):
     post = models.ForeignKey(Post, on_delete=models.CASCADE, related_name="likes")
     user = models.ForeignKey(

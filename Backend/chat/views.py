@@ -38,6 +38,9 @@ from redis.exceptions import RedisError
 from .models import (
     Conversation,
     ConversationRead,
+    Event,
+    EventAttendance,
+    EventNotification,
     LockedMessage,
     Message,
     MessageAttachment,
@@ -312,13 +315,38 @@ def _post_payload(post, user):
         "likes": post.likes.count(),
         "reposted": post.reposts.filter(user=user).exists(),
         "reposts": post.reposts.count(),
+        "event": _event_payload(post.event, user) if hasattr(post, "event") else None,
+    }
+
+
+def _event_payload(event, user):
+    attendance = event.attendance.all()
+    return {
+        "id": event.id,
+        "title": event.title,
+        "description": event.description,
+        "cover": event.cover.url if event.cover else "",
+        "event_date": event.event_date.isoformat(),
+        "start_time": event.start_time.strftime("%H:%M"),
+        "end_time": event.end_time.strftime("%H:%M"),
+        "timezone": event.timezone,
+        "location": event.location,
+        "online_url": event.online_url,
+        "visibility": event.visibility,
+        "status": event.status,
+        "interested": attendance.filter(status="interested").count(),
+        "going": attendance.filter(status="going").count(),
+        "my_status": attendance.filter(user=user).values_list("status", flat=True).first() or "",
+        "can_manage": event.post.author_id == user.id,
     }
 
 
 @login_required
 def posts(request):
     if request.method == "GET":
-        items = Post.objects.select_related("author").prefetch_related("likes", "reposts")[:100]
+        items = Post.objects.select_related("author").prefetch_related(
+            "attachments", "likes", "reposts", "event__attendance"
+        )[:100]
         return JsonResponse({"posts": [_post_payload(post, request.user) for post in items]})
 
     text = request.POST.get("text", "").strip()
@@ -333,6 +361,7 @@ def posts(request):
         return _error("Post files must total 25 MB or less.")
     post = Post.objects.create(author=request.user, text=text)
     for upload in files:
+        upload.seek(0)
         PostAttachment.objects.create(
             post=post,
             file=upload,
@@ -340,6 +369,7 @@ def posts(request):
             content_type=upload.content_type or "",
         )
         if not post.image and (upload.content_type or "").startswith("image/"):
+            upload.seek(0)
             post.image.save(upload.name, upload, save=True)
     return JsonResponse(_post_payload(post, request.user), status=201)
 
@@ -362,6 +392,151 @@ def toggle_post_repost(request, post_id):
     if not created:
         repost.delete()
     return JsonResponse(_post_payload(post, request.user))
+
+
+@login_required
+def events(request):
+    if request.method == "GET":
+        items = Event.objects.select_related("post__author").prefetch_related("attendance")[:100]
+        return JsonResponse({"events": [_event_payload(event, request.user) for event in items]})
+
+    title = request.POST.get("title", "").strip()
+    event_date = request.POST.get("event_date", "")
+    start_time = request.POST.get("start_time", "")
+    end_time = request.POST.get("end_time", "")
+    location = request.POST.get("location", "").strip()
+    online_url = request.POST.get("online_url", "").strip()
+    if not title or not event_date or not start_time or not end_time:
+        return _error("Event name, date, start time and end time are required.")
+    if not location and not online_url:
+        return _error("Add a physical location or online event link.")
+    try:
+        post = Post.objects.create(author=request.user, text=request.POST.get("description", "").strip())
+        event = Event.objects.create(
+            post=post,
+            title=title,
+            description=request.POST.get("description", "").strip(),
+            event_date=event_date,
+            start_time=start_time,
+            end_time=end_time,
+            timezone=request.POST.get("timezone", "UTC"),
+            location=location,
+            online_url=online_url,
+            visibility=request.POST.get("visibility", "public"),
+        )
+        cover = request.FILES.get("cover")
+        if cover:
+            event.cover.save(cover.name, cover, save=True)
+    except (ValueError, ValidationError):
+        return _error("Enter a valid event date and time.")
+    return JsonResponse(_post_payload(post, request.user), status=201)
+
+
+@login_required
+@require_POST
+def event_attendance(request, event_id):
+    event = get_object_or_404(Event, id=event_id)
+    status = request.POST.get("status", "").strip()
+    if status not in {"interested", "going", ""}:
+        return _error("Choose interested, going or cancel.")
+    attendance = EventAttendance.objects.filter(event=event, user=request.user).first()
+    if not status:
+        if attendance:
+            attendance.delete()
+    elif attendance:
+        attendance.status = status
+        attendance.save(update_fields=["status", "updated_at"])
+    else:
+        EventAttendance.objects.create(event=event, user=request.user, status=status)
+        if event.post.author_id != request.user.id:
+            kind = "attendance"
+            message = f"{request.user.get_full_name() or request.user.username} is {status} for {event.title}"
+            EventNotification.objects.get_or_create(
+                event=event,
+                recipient=event.post.author,
+                kind=kind,
+                defaults={"message": message},
+            )
+    return JsonResponse(_event_payload(event, request.user))
+
+
+@login_required
+@require_GET
+def event_notifications(request):
+    items = EventNotification.objects.filter(recipient=request.user).select_related("event")[:50]
+    return JsonResponse({
+        "notifications": [
+            {
+                "id": item.id,
+                "event_id": item.event_id,
+                "kind": item.kind,
+                "message": item.message,
+                "is_read": item.is_read,
+                "created_at": item.created_at.isoformat(),
+            }
+            for item in items
+        ]
+    })
+
+
+@login_required
+def event_detail(request, event_id):
+    event = get_object_or_404(Event.objects.select_related("post__author"), id=event_id)
+    if request.method == "GET":
+        return JsonResponse(_event_payload(event, request.user))
+    if event.post.author_id != request.user.id:
+        return _error("Only the event creator can modify this event.", status=403)
+    if request.method == "DELETE":
+        event.post.delete()
+        return JsonResponse({"deleted": True})
+
+    event.title = request.POST.get("title", event.title).strip() or event.title
+    event.description = request.POST.get("description", event.description)
+    event.event_date = request.POST.get("event_date", event.event_date)
+    event.start_time = request.POST.get("start_time", event.start_time)
+    event.end_time = request.POST.get("end_time", event.end_time)
+    event.timezone = request.POST.get("timezone", event.timezone)
+    event.location = request.POST.get("location", event.location)
+    event.online_url = request.POST.get("online_url", event.online_url)
+    event.visibility = request.POST.get("visibility", event.visibility)
+    event.status = request.POST.get("status", event.status)
+    try:
+        if event.start_time >= event.end_time:
+            return _error("End time must be after start time.")
+        event.full_clean()
+        cover = request.FILES.get("cover")
+        if cover:
+            event.cover.save(cover.name, cover, save=False)
+        event.save()
+        event.post.text = event.description
+        event.post.save(update_fields=["text"])
+    except (ValueError, ValidationError):
+        return _error("Enter valid event details.")
+    if event.status == "cancelled":
+        recipients = event.attendance.exclude(user=request.user).values_list("user", flat=True)
+        for recipient_id in recipients:
+            EventNotification.objects.update_or_create(
+                event=event,
+                recipient_id=recipient_id,
+                kind="cancelled",
+                defaults={
+                    "message": f"{event.title} was cancelled",
+                    "is_read": False,
+                },
+            )
+    else:
+        recipients = event.attendance.exclude(user=request.user).values_list("user", flat=True)
+        for recipient_id in recipients:
+            EventNotification.objects.update_or_create(
+                event=event,
+                recipient_id=recipient_id,
+                kind="updated",
+                defaults={
+                    "message": f"{event.title} was updated",
+                    "is_read": False,
+                },
+            )
+    return JsonResponse(_event_payload(event, request.user))
 
 
 @login_required
