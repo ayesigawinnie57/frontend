@@ -33,7 +33,7 @@ export default defineConfig(({ command }) => ({
     rollupOptions: {
       input: resolve(projectDirectory, isGithubPages ? "index.html" : "src/main.jsx"),
       output: {
-        entryFileNames: "app.js",
+        entryFileNames: isGithubPages ? "app-[hash].js" : "app.js",
         chunkFileNames: "chunk-[hash].js",
         assetFileNames: "[name][extname]",
       },
