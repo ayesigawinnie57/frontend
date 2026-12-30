@@ -116,6 +116,33 @@ button { cursor: pointer; }
 .chat-header-search svg { width: 17px; height: 17px; flex: 0 0 17px; }
 .chat-header-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: #202c33; font: inherit; }
 .chat-header-menu { position: absolute; top: calc(100% + 8px); right: 0; z-index: 20; }
+.posts-page { display: flex; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; background: #f7f8f8; }
+.posts-header { padding: 24px 32px 18px; border-bottom: 1px solid #e7e9e9; background: #fff; }
+.posts-header h1 { margin: 4px 0 0; color: #202c33; font: 700 26px "Manrope", sans-serif; }
+.posts-content { width: min(720px, calc(100% - 32px)); min-height: 0; flex: 1; overflow-y: auto; margin: 0 auto; padding: 24px 0; }
+.post-composer, .post-card { border: 1px solid #e1e6e4; border-radius: 16px; background: #fff; box-shadow: 0 2px 10px #202c3308; }
+.post-composer { padding: 16px; }
+.post-composer textarea { width: 100%; resize: vertical; border: 0; outline: 0; color: #202c33; font: inherit; }
+.post-composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px solid #edf0ef; }
+.post-composer-actions button { display: inline-flex; align-items: center; gap: 7px; }
+.post-composer-preview { position: relative; margin: 10px 0; }
+.post-composer-preview img { width: 100%; max-height: 280px; border-radius: 12px; object-fit: cover; }
+.post-composer-preview button { position: absolute; right: 8px; bottom: 8px; padding: 6px 9px; border: 0; border-radius: 8px; background: #202c33cc; color: #fff; }
+.post-feed { display: grid; gap: 16px; margin-top: 18px; }
+.post-card { padding: 18px; }
+.post-author { display: flex; align-items: center; gap: 10px; }
+.post-avatar { width: 42px; height: 42px; border-radius: 50%; background: #dceddf; color: #356b4d; }
+.post-author div { display: flex; flex-direction: column; }
+.post-author strong { color: #202c33; }
+.post-author span:not(.post-avatar) { color: #667781; font-size: 12px; }
+.post-text { margin: 14px 0; color: #202c33; white-space: pre-wrap; }
+.post-image { width: 100%; max-height: 520px; border-radius: 12px; object-fit: cover; }
+.post-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px; padding-top: 12px; border-top: 1px solid #edf0ef; }
+.post-actions button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 9px; border: 0; border-radius: 9px; background: transparent; color: #667781; cursor: pointer; }
+.post-actions button:hover, .post-actions button.active { background: #e4f4eb; color: #168c61; }
+.posts-empty { padding: 48px 16px; color: #667781; text-align: center; }
+.posts-empty svg { width: 34px; height: 34px; }
+.posts-empty h2 { margin: 10px 0 4px; color: #202c33; }
 .messages-area { display: flex; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; padding: 24px max(5%, 32px); }
 .message-intro { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 0 auto 23px; color: #b3afba; font-size: 10px; }
 .intro-icon { color: #d3a3a1; }

@@ -44,6 +44,9 @@ from .models import (
     MessageDelivery,
     MessageHiddenForUser,
     MessageViewedBy,
+    Post,
+    PostLike,
+    PostRepost,
     Reaction,
     UserPreferences,
 )
@@ -283,6 +286,77 @@ def _preferences(user):
         defaults={"display_name": user.get_full_name() or user.username},
     )
     return preferences
+
+
+def _post_payload(post, user):
+    author = _user_payload(post.author)
+    return {
+        "id": post.id,
+        "author": author["name"],
+        "username": author["username"],
+        "avatar_url": author["avatar_url"],
+        "text": post.text,
+        "image": post.image.url if post.image else "",
+        "created_at": post.created_at.isoformat(),
+        "liked": post.likes.filter(user=user).exists(),
+        "likes": post.likes.count(),
+        "reposted": post.reposts.filter(user=user).exists(),
+        "reposts": post.reposts.count(),
+    }
+
+
+@login_required
+def posts(request):
+    if request.method == "GET":
+        items = Post.objects.select_related("author").prefetch_related("likes", "reposts")[:100]
+        return JsonResponse({"posts": [_post_payload(post, request.user) for post in items]})
+
+    text = request.POST.get("text", "").strip()
+    image = request.FILES.get("image")
+    if not text and not image:
+        return _error("Write something or choose a photo.")
+    if len(text) > 1000:
+        return _error("Posts must be 1000 characters or fewer.")
+    if image and not (image.content_type or "").startswith("image/"):
+        return _error("Post photos must be valid images.")
+    post = Post.objects.create(author=request.user, text=text)
+    if image:
+        post.image.save(image.name, image, save=True)
+    return JsonResponse(_post_payload(post, request.user), status=201)
+
+
+@login_required
+@require_POST
+def toggle_post_like(request, post_id):
+    post = get_object_or_404(Post, id=post_id)
+    like, created = PostLike.objects.get_or_create(post=post, user=request.user)
+    if not created:
+        like.delete()
+    return JsonResponse(_post_payload(post, request.user))
+
+
+@login_required
+@require_POST
+def toggle_post_repost(request, post_id):
+    post = get_object_or_404(Post, id=post_id)
+    repost, created = PostRepost.objects.get_or_create(post=post, user=request.user)
+    if not created:
+        repost.delete()
+    return JsonResponse(_post_payload(post, request.user))
+
+
+@login_required
+@require_GET
+def download_post(request, post_id):
+    post = get_object_or_404(Post, id=post_id)
+    content = f"{post.author.username}\n\n{post.text}"
+    response = FileResponse(
+        iter([content.encode("utf-8")]),
+        as_attachment=True,
+        filename=f"crushchat-post-{post.id}.txt",
+        content_type="text/plain",
+    )
+    return response
 
 
 def _user_payload(user):

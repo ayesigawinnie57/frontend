@@ -20,6 +20,7 @@ import {
   Paperclip,
   Plus,
   Reply,
+  Rss,
   Search,
   Send,
   Settings,
@@ -35,6 +36,7 @@ import {
 } from "lucide-react";
 import LockedMessagesPage from "./LockedMessagesPage.jsx";
 import ProfilePage from "./ProfilePage.jsx";
+import PostsPage from "./PostsPage.jsx";
 import SettingsPage from "./SettingsPage.jsx";
 import ProtectedAsset from "./ProtectedAsset.jsx";
 import { apiFetch, apiUrl, authenticate, clearTokens, getAccessToken, logoutApi } from "./api.js";
@@ -1834,7 +1836,8 @@ export default function App() {
           <button className={`rail-button ${page === "chat" && filter === "all" ? "active" : ""}`} onClick={() => { setPage("chat"); setFilter("all"); }} aria-label="Chats" title="Chats"><MessageSquare aria-hidden="true" /></button>
           <button className={`rail-button ${page === "chat" && filter === "groups" ? "active" : ""}`} onClick={() => { setPage("chat"); showGroups(); }} aria-label="Groups" title="Groups"><UsersRound aria-hidden="true" /></button>
           <button className="rail-button rail-new" onClick={openNewChat} aria-label="New chat" title="New chat"><Plus aria-hidden="true" /></button>
-          <button className={`rail-button ${page === "profile" ? "active" : ""}`} onClick={openProfile} aria-label="Profile and settings" title="Profile"><Settings aria-hidden="true" /></button>
+          <button className={`rail-button ${page === "posts" ? "active" : ""}`} onClick={() => setPage("posts")} aria-label="Posts" title="Posts"><Rss aria-hidden="true" /></button>
+          <button className={`rail-button ${page === "settings" ? "active" : ""}`} onClick={openSettings} aria-label="Settings" title="Settings"><Settings aria-hidden="true" /></button>
           <span className="rail-spacer" />
           <button className="rail-avatar" type="button" onClick={openProfile} aria-label="Open profile" title="Open profile">
             {currentUser.avatar_url && <img src={apiUrl(currentUser.avatar_url)} alt="" />}
@@ -1878,11 +1881,14 @@ export default function App() {
           <button className={page === "chat" && filter === "all" ? "active" : ""} onClick={() => { setPage("chat"); setFilter("all"); setMobilePane("chats"); }}><span><MessageSquare aria-hidden="true" /></span>Chats</button>
           <button className={page === "chat" && filter === "groups" ? "active" : ""} onClick={() => { setPage("chat"); showGroups(); }}><span><UsersRound aria-hidden="true" /></span>Groups</button>
           <button onClick={openNewChat}><span><Plus aria-hidden="true" /></span>New chat</button>
-          <button className={page === "profile" ? "active" : ""} onClick={openProfile}><span><Settings aria-hidden="true" /></span>Profile</button>
+          <button className={page === "posts" ? "active" : ""} onClick={() => setPage("posts")}><span><Rss aria-hidden="true" /></span>Posts</button>
+          <button className={page === "settings" ? "active" : ""} onClick={openSettings}><span><Settings aria-hidden="true" /></span>Settings</button>
         </nav>
 
         <section className="main-panel">
-          {page === "settings" && settingsData ? (
+          {page === "posts" ? (
+            <PostsPage currentUser={currentUser} onMessage={startDirect} />
+          ) : page === "settings" && settingsData ? (
             <SettingsPage
               settings={settingsData}
               inviteLink={`${window.location.origin}${window.location.pathname}`}
