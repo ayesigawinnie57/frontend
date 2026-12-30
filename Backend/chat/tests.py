@@ -262,6 +262,18 @@ class ChatApiTests(TestCase):
             [],
         )
 
+    def test_conversations_endpoint_returns_member_conversations(self):
+        conversation = Conversation.objects.create()
+        conversation.members.add(self.alice, self.bob)
+
+        response = self.client.get("/api/conversations/")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()["conversations"]
+        self.assertEqual(len(payload), 1)
+        self.assertEqual(payload[0]["id"], conversation.id)
+        self.assertEqual(payload[0]["sync_version"], 0)
+
     def test_messages_support_replies_attachments_and_toggle_reactions(self):
         conversation = Conversation.objects.create()
         conversation.members.add(self.alice, self.bob)

@@ -476,6 +476,9 @@ def users(request):
 @require_GET
 def conversations(request):
     items = Conversation.objects.filter(members=request.user).distinct()
+    return JsonResponse(
+        {"conversations": [_conversation_payload(item, request.user) for item in items]}
+    )
 
 
 @login_required
@@ -485,9 +488,6 @@ def conversation_sync_states(request):
         "id", "sync_version"
     )
     return JsonResponse({"conversations": list(states)})
-    return JsonResponse(
-        {"conversations": [_conversation_payload(item, request.user) for item in items]}
-    )
 
 
 @login_required
