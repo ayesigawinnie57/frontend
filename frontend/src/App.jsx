@@ -103,7 +103,7 @@ async function optimizeChatImage(file) {
     if (scale === 1 && blob.size >= file.size) return file;
 
     const extension = blob.type === "image/webp" ? "webp" : "png";
-    return new File([blob], `${file.name.replace(/\.[^.]+$/, "")}.${extension}`, {
+    return new globalThis.File([blob], `${file.name.replace(/\.[^.]+$/, "")}.${extension}`, {
       type: blob.type,
       lastModified: file.lastModified,
     });
@@ -1196,7 +1196,7 @@ export default function App() {
     const clientId = crypto.randomUUID();
     const voiceNote = Boolean(voiceBlob);
     const selectedFiles = voiceNote
-      ? [new File([voiceBlob], "voice-note.webm", { type: voiceBlob.type || "audio/webm" })]
+      ? [new globalThis.File([voiceBlob], "voice-note.webm", { type: voiceBlob.type || "audio/webm" })]
       : files;
     const localAttachments = selectedFiles.map((selectedFile, index) => {
       const localUrl = URL.createObjectURL(selectedFile);
