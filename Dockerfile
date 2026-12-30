@@ -19,4 +19,4 @@ COPY Backend/ ./
 COPY --from=frontend /app/Backend/static/chat/build/ ./static/chat/build/
 RUN python manage.py collectstatic --noinput
 
-CMD ["sh", "-c", "python manage.py migrate --noinput && exec gunicorn wsgi:application --bind 0.0.0.0:${PORT:-10000}"]
+CMD ["sh", "-c", "python manage.py migrate --noinput && exec daphne -b 0.0.0.0 -p ${PORT:-10000} asgi:application"]

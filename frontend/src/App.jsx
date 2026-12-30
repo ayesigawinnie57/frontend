@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Virtuoso } from "react-virtuoso";
 import {
   ArrowLeft,
   ArrowRight,
@@ -36,13 +37,32 @@ import LockedMessagesPage from "./LockedMessagesPage.jsx";
 import ProfilePage from "./ProfilePage.jsx";
 import SettingsPage from "./SettingsPage.jsx";
 import ProtectedAsset from "./ProtectedAsset.jsx";
-import { apiFetch, apiUrl, authenticate, clearTokens, logoutApi } from "./api.js";
+import { apiFetch, apiUrl, authenticate, clearTokens, getAccessToken, logoutApi } from "./api.js";
 import {
   cacheAttachment,
   clearUserAttachmentCaches,
   getCachedAttachment,
   synchronizeAttachmentCache,
 } from "./attachmentCache.js";
+import {
+  clearLocalUserData,
+  deleteLocalMessage,
+  latestLocalMessageCursor,
+  latestLocalMessageTimestamp,
+  loadCachedAppSnapshot,
+  loadCachedMessageSyncState,
+  loadCachedMessages,
+  loadCachedUser,
+  loadOutgoingMessages,
+  mergeCachedMessages,
+  removeOutgoingMessage,
+  replaceCachedMessages,
+  saveAppSnapshot,
+  saveLastActiveConversation,
+  saveLocalMessage,
+  saveOutgoingMessage,
+} from "./storage/chatDatabase.js";
+import { ChatSocket } from "./realtime/chatSocket.js";
 
 const EmojiPicker = lazy(() => import("emoji-picker-react"));
 const REACTIONS = ["❤️", "👍", "😂", "😮", "✨"];
@@ -113,12 +133,58 @@ async function optimizeChatImage(file) {
   }
 }
 
+async function createImageThumbnail(file) {
+  if (!file.type.startsWith("image/") || typeof createImageBitmap !== "function") return "";
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 48 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return "";
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.28);
+  } finally {
+    bitmap.close();
+  }
+}
+
 function shortTime(iso) {
   if (!iso) return "";
   const date = new Date(iso);
   return date.toDateString() === new Date().toDateString()
     ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
     : date.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function ChatImageAsset({ src, preview, local, userId, conversationId, alt }) {
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => setLoaded(false), [src]);
+  const imageProps = {
+    className: "message-image-full",
+    alt,
+    loading: "lazy",
+    decoding: "async",
+    onLoad: () => setLoaded(true),
+  };
+
+  return (
+    <span className={`message-image-frame ${loaded ? "loaded" : ""}`}>
+      {preview && <img className="message-image-thumbnail" src={preview} alt="" aria-hidden="true" />}
+      {local
+        ? <img src={src} {...imageProps} />
+        : <ProtectedAsset
+          as="img"
+          src={src}
+          userId={userId}
+          conversationId={conversationId}
+          {...imageProps}
+        />}
+    </span>
+  );
 }
 
 function MessageAttachmentView({
@@ -150,7 +216,7 @@ function MessageAttachmentView({
   if (localUrl && VIEW_ONCE_MEDIA_TYPES.has(contentType)) {
     return contentType.startsWith("video/")
       ? <video className="message-media-video" controls preload="metadata" src={localUrl} />
-      : <button type="button" className="message-media-image" onClick={() => onImagePreview({ src: localUrl, alt: label })} aria-label={`Preview ${label}`}><img src={localUrl} alt="" loading="lazy" decoding="async" /></button>;
+      : <button type="button" className="message-media-image" onClick={() => onImagePreview({ src: localUrl, alt: label })} aria-label={`Preview ${label}`}><ChatImageAsset src={localUrl} preview={preview} local alt="" /></button>;
   }
   if (voiceNote) {
     return <ProtectedAsset as="audio" className="message-attachment audio" src={url} userId={userId} conversationId={conversationId} controls />;
@@ -158,7 +224,7 @@ function MessageAttachmentView({
   if (VIEW_ONCE_MEDIA_TYPES.has(contentType)) {
     return contentType.startsWith("video/")
       ? <ProtectedAsset as="video" className="message-media-video" controls preload="metadata" src={url} userId={userId} conversationId={conversationId} />
-      : <button type="button" className="message-media-image" onClick={() => onImagePreview({ src: url, alt: label })} aria-label={`Preview ${label}`}><ProtectedAsset src={url} alt="" userId={userId} conversationId={conversationId} loading="lazy" decoding="async" /></button>;
+      : <button type="button" className="message-media-image" onClick={() => onImagePreview({ src: url, alt: label })} aria-label={`Preview ${label}`}><ChatImageAsset src={url} preview={preview} userId={userId} conversationId={conversationId} alt="" /></button>;
   }
   if (isPdfAttachment(fileDetails)) {
     return (
@@ -240,6 +306,22 @@ function MessageStatusTicks({ message }) {
     <span className={`message-status-ticks ${status}`} role="img" aria-label={label} title={label}>
       {status === "sent" ? <Check aria-hidden="true" /> : <CheckCheck aria-hidden="true" />}
     </span>
+  );
+}
+
+function isImageOnlyMessage(message) {
+  const attachments = message.attachments?.length
+    ? message.attachments
+    : message.attachment
+      ? [{ content_type: message.attachment_content_type }]
+      : [];
+  return Boolean(
+    !message.text
+    && !message.reply
+    && !message.locked
+    && !message.view_once
+    && attachments.length
+    && attachments.every((attachment) => attachment.content_type?.startsWith("image/")),
   );
 }
 
@@ -330,7 +412,8 @@ export default function App() {
   const emojiPickerRef = useRef(null);
   const messageTouchRef = useRef(null);
   const suppressMessageClickRef = useRef(null);
-  const messagesArea = useRef(null);
+  const virtuosoRef = useRef(null);
+  const isAtBottomRef = useRef(true);
   const documentPreviewContent = useRef(null);
   const fileInput = useRef(null);
   const textarea = useRef(null);
@@ -368,7 +451,11 @@ export default function App() {
       clearAuthState();
       throw new Error(data.error || "Your session expired. Please sign in again.");
     }
-    if (!response.ok) throw new Error(data.error || "Something went wrong. Please try again.");
+    if (!response.ok) {
+      const error = new Error(data.error || "Something went wrong. Please try again.");
+      error.status = response.status;
+      throw error;
+    }
     return data;
   }
 
@@ -377,16 +464,53 @@ export default function App() {
     syncVersionsRef.current.set(conversationId, data.sync_version);
     conversationVersionsRef.current.set(conversationId, data.sync_version);
     setMessagesConversationId(conversationId);
-    const serverClientIds = new Set(
-      data.messages.map((message) => message.client_id).filter(Boolean),
+    const pendingJobs = [...outgoingSendsRef.current.values()].filter(
+      (job) => String(job.conversationId) === String(conversationId),
     );
-    const pendingMessages = [...outgoingSendsRef.current.values()]
-      .filter((job) => job.conversationId === conversationId && !serverClientIds.has(job.clientId))
-      .map((job) => job.optimisticMessage);
-    setMessages([...data.messages, ...pendingMessages].sort(
-      (first, second) => new Date(first.created_at) - new Date(second.created_at),
-    ));
+    setMessages((current) => {
+      const combined = new Map();
+      const addMessage = (message) => combined.set(
+        message.client_id ? `client:${message.client_id}` : `id:${message.id}`,
+        message,
+      );
+      if (data.is_incremental) current.forEach(addMessage);
+      data.messages.forEach(addMessage);
+      const knownClientIds = new Set(
+        [...combined.values()].map((message) => message.client_id).filter(Boolean),
+      );
+      pendingJobs
+        .filter((job) => !knownClientIds.has(job.clientId))
+        .forEach((job) => addMessage(job.optimisticMessage));
+      return [...combined.values()].sort(
+        (first, second) => new Date(first.created_at) - new Date(second.created_at),
+      );
+    });
+    if (currentUser?.id) {
+      const cacheUpdate = data.is_incremental
+        ? mergeCachedMessages(
+          currentUser.id,
+          conversationId,
+          data.messages,
+          data.sync_version,
+          data.history_version,
+        )
+        : replaceCachedMessages(
+          currentUser.id,
+          conversationId,
+          data.messages,
+          data.sync_version,
+          data.history_version,
+        );
+      cacheUpdate
+        .catch((error) => notify(`Could not update local message storage: ${error.message}`));
+    }
     return true;
+  }
+
+  function persistLocalMessage(message, conversationId = active?.id) {
+    if (!currentUser?.id || !conversationId) return;
+    saveLocalMessage(currentUser.id, conversationId, message)
+      .catch((error) => notify(`Could not save the message locally: ${error.message}`));
   }
 
   function rememberConversationVersions(items) {
@@ -405,10 +529,36 @@ export default function App() {
     const data = await request("/api/conversations/");
     rememberConversationVersions(data.conversations);
     setConversations(data.conversations);
+    if (currentUser?.id) {
+      await saveAppSnapshot(currentUser.id, currentUser, data.conversations, people);
+    }
     return data.conversations;
   }
 
-  async function loadAppData() {
+  async function hydrateCachedAppData(user, restoreActiveConversation = false) {
+    if (!user?.id) return;
+    const cached = await loadCachedAppSnapshot(user.id);
+    if (cached.currentUser) {
+      rememberConversationVersions(cached.conversations);
+      setConversations(cached.conversations);
+      setPeople(cached.people);
+      const lastActive = cached.conversations.find(
+        (conversation) => String(conversation.id) === String(cached.lastActiveConversationId),
+      );
+      if (
+        lastActive
+        && restoreActiveConversation
+        && activeConversationIdRef.current === null
+        && !appLocked
+        && localStorage.getItem("crushchat:locked") !== "true"
+      ) {
+        selectConversation(lastActive);
+      }
+    }
+  }
+
+  async function loadAppData(user = currentUser) {
+    await hydrateCachedAppData(user, true);
     const [conversationData, peopleData] = await Promise.all([
       request("/api/conversations/"),
       request("/api/users/"),
@@ -416,21 +566,80 @@ export default function App() {
     rememberConversationVersions(conversationData.conversations);
     setConversations(conversationData.conversations);
     setPeople(peopleData.users);
+    if (user?.id) {
+      await saveAppSnapshot(
+        user.id,
+        user,
+        conversationData.conversations,
+        peopleData.users,
+      );
+    }
   }
 
   useEffect(() => {
+    let cancelled = false;
+    let serverResolved = false;
+    if (getAccessToken()) {
+      loadCachedUser()
+        .then(async (cachedUser) => {
+          if (!cachedUser || cancelled || serverResolved) return;
+          setCurrentUser(cachedUser);
+          setAppLocked(localStorage.getItem("crushchat:locked") === "true");
+          setSessionLoaded(true);
+          await hydrateCachedAppData(
+            cachedUser,
+            localStorage.getItem("crushchat:locked") !== "true",
+          );
+        })
+        .catch((error) => notify(`Could not load cached chat data: ${error.message}`));
+    }
     request("/api/session/")
       .then(async (session) => {
+        serverResolved = true;
+        if (cancelled) return;
         const locked = session.locked || localStorage.getItem("crushchat:locked") === "true";
         setCurrentUser(session.user);
         setAppLocked(locked);
         setSessionLoaded(true);
-        if (session.user && !locked) await loadAppData();
+        if (session.user && !locked) await loadAppData(session.user);
       })
-      .catch((error) => {
+      .catch(async (error) => {
+        serverResolved = true;
+        if (cancelled) return;
+        if (error.status === 401) {
+          setCurrentUser(null);
+          setConversations([]);
+          setPeople([]);
+          setMessages([]);
+          setMessagesConversationId(null);
+          setActive(null);
+          activeConversationIdRef.current = null;
+          setSessionLoaded(true);
+          return;
+        }
+        try {
+          if (getAccessToken() && navigator.onLine === false) {
+            const cachedUser = await loadCachedUser();
+            if (cachedUser) {
+              setCurrentUser(cachedUser);
+              setSessionLoaded(true);
+              setAppLocked(localStorage.getItem("crushchat:locked") === "true");
+              await hydrateCachedAppData(
+                cachedUser,
+                localStorage.getItem("crushchat:locked") !== "true",
+              );
+              return;
+            }
+          }
+        } catch (cacheError) {
+          notify(`Could not load the offline session: ${cacheError.message}`);
+        }
         setSessionLoaded(true);
         notify(error.message);
       });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   async function submitAuthentication(event) {
@@ -451,7 +660,7 @@ export default function App() {
       setCurrentUser(result.user);
       setAppLocked(false);
       localStorage.removeItem("crushchat:locked");
-      await loadAppData();
+      await loadAppData(result.user);
     } catch (error) {
       setAuthError(error.message);
     } finally {
@@ -477,6 +686,9 @@ export default function App() {
     if (currentUser?.id) {
       clearUserAttachmentCaches(currentUser.id).catch(() => {
         notify("Could not clear locally cached attachments.");
+      });
+      clearLocalUserData(currentUser.id).catch((error) => {
+        notify(`Could not clear locally stored chat data: ${error.message}`);
       });
     }
     clearTokens();
@@ -575,10 +787,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!messagesArea.current) return;
-    const area = messagesArea.current;
-    const nearBottom = area.scrollHeight - area.scrollTop - area.clientHeight < 100;
-    if (scrollToBottomRef.current || nearBottom) area.scrollTop = area.scrollHeight;
+    if (!messages.length) return;
+    if (scrollToBottomRef.current || isAtBottomRef.current) {
+      virtuosoRef.current?.scrollToIndex({
+        index: messages.length - 1,
+        align: "end",
+        behavior: "auto",
+      });
+    }
     scrollToBottomRef.current = false;
   }, [messages]);
 
@@ -619,14 +835,91 @@ export default function App() {
         inFlight = false;
       }
     };
-    const interval = window.setInterval(synchronize, 4000);
+    const interval = window.setInterval(synchronize, 30_000);
+    window.addEventListener("crushchat:sync", synchronize);
     document.addEventListener("visibilitychange", synchronize);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
+      window.removeEventListener("crushchat:sync", synchronize);
       document.removeEventListener("visibilitychange", synchronize);
     };
   }, [active?.id, currentUser?.id, page, appLocked]);
+
+  useEffect(() => {
+    if (!currentUser?.id || appLocked) return undefined;
+    const socket = new ChatSocket({
+      getLastSyncedAt: () => latestLocalMessageTimestamp(currentUser.id),
+      onOpen: flushOutgoingQueue,
+      onMessage: (event) => {
+        if (event.type === "sync" || event.type === "conversation.updated") {
+          window.dispatchEvent(new Event("crushchat:sync"));
+        } else if (event.type === "error") {
+          notify(event.message || "The real-time connection reported an error.");
+        }
+      },
+      onError: (error) => notify(error.message),
+    });
+    socket.start();
+    return () => socket.stop();
+  }, [currentUser?.id, appLocked]);
+
+  useEffect(() => {
+    if (!currentUser?.id) return undefined;
+    let cancelled = false;
+    loadOutgoingMessages(currentUser.id)
+      .then(async (queuedMessages) => {
+        if (cancelled) return;
+        for (const record of queuedMessages.sort(
+          (first, second) => new Date(first.createdAt) - new Date(second.createdAt),
+        )) {
+          if (outgoingSendsRef.current.has(record.clientId)) continue;
+          const attachments = record.files.map((selectedFile, index) => {
+            const localUrl = URL.createObjectURL(selectedFile);
+            return {
+              id: `${record.clientId}-${index}`,
+              url: localUrl,
+              local_url: localUrl,
+              local_file: selectedFile,
+              name: selectedFile.type.startsWith("image/")
+                ? "CrushChat image"
+                : selectedFile.name,
+              content_type: selectedFile.type || "application/octet-stream",
+              preview: "",
+            };
+          });
+          const optimisticMessage = {
+            ...record.optimisticMessage,
+            attachments,
+            attachment: attachments[0]?.url || null,
+            send_status: "failed",
+            send_error: "Queued locally; waiting to reconnect.",
+          };
+          outgoingSendsRef.current.set(record.clientId, {
+            ...record,
+            optimisticMessage,
+            localUrls: attachments.map((attachment) => attachment.local_url),
+            sending: false,
+          });
+          if (String(activeConversationIdRef.current) === String(record.conversationId)) {
+            setMessages((items) => (
+              items.some((message) => message.client_id === record.clientId)
+                ? items.map((message) => (
+                  message.client_id === record.clientId ? optimisticMessage : message
+                ))
+                : [...items, optimisticMessage].sort(
+                  (first, second) => new Date(first.created_at) - new Date(second.created_at),
+                )
+            ));
+          }
+        }
+        if (navigator.onLine) await flushOutgoingQueue();
+      })
+      .catch((error) => notify(`Could not restore queued messages: ${error.message}`));
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id]);
 
   useEffect(() => {
     if (
@@ -757,6 +1050,10 @@ export default function App() {
   async function selectConversation(conversation) {
     activeConversationIdRef.current = conversation.id;
     setActive(conversation);
+    if (currentUser?.id) {
+      saveLastActiveConversation(currentUser.id, conversation.id)
+        .catch((error) => notify(`Could not save the active conversation locally: ${error.message}`));
+    }
     setMessagesConversationId(null);
     setMessages([]);
     scrollToBottomRef.current = true;
@@ -768,8 +1065,51 @@ export default function App() {
     setViewOnceViewer(null);
     setVoiceBlob(null);
     setMobilePane("chat");
+    let incrementalQuery = "";
+    if (currentUser?.id) {
+      try {
+        const [cachedMessages, cachedSyncState] = await Promise.all([
+          loadCachedMessages(currentUser.id, conversation.id),
+          loadCachedMessageSyncState(currentUser.id, conversation.id),
+        ]);
+        if (activeConversationIdRef.current !== conversation.id) return;
+        const cachedClientIds = new Set(
+          cachedMessages.map((message) => message.client_id).filter(Boolean),
+        );
+        const pendingMessages = [...outgoingSendsRef.current.values()]
+          .filter((job) => (
+            String(job.conversationId) === String(conversation.id)
+            && !cachedClientIds.has(job.clientId)
+          ))
+          .map((job) => job.optimisticMessage);
+        setMessagesConversationId(conversation.id);
+        setMessages([...cachedMessages, ...pendingMessages].sort(
+          (first, second) => new Date(first.created_at) - new Date(second.created_at),
+        ));
+
+        if (
+          Number.isSafeInteger(cachedSyncState?.historyVersion)
+          && cachedSyncState.historyVersion >= 0
+        ) {
+          const cursor = await latestLocalMessageCursor(currentUser.id, conversation.id);
+          if (cursor) {
+            const query = new URLSearchParams({
+              since_history_version: String(cachedSyncState.historyVersion),
+              after: cursor.timestamp,
+              after_id: String(cursor.id),
+            });
+            incrementalQuery = `?${query.toString()}`;
+          }
+        }
+      } catch (error) {
+        notify(`Could not load local messages: ${error.message}`);
+      }
+    }
+    if (activeConversationIdRef.current !== conversation.id) return;
     try {
-      const data = await request(`/api/conversations/${conversation.id}/messages/`);
+      const data = await request(
+        `/api/conversations/${conversation.id}/messages/${incrementalQuery}`,
+      );
       if (activeConversationIdRef.current !== conversation.id) return;
       scrollToBottomRef.current = true;
       applyMessageSnapshot(conversation.id, data);
@@ -822,6 +1162,7 @@ export default function App() {
         body: JSON.stringify({ emoji }),
       });
       setMessages((items) => items.map((item) => item.id === Number(messageId) ? data.message : item));
+      persistLocalMessage(data.message);
     } catch (error) {
       notify(error.message);
     }
@@ -926,8 +1267,8 @@ export default function App() {
     try {
       const data = await request(`/api/messages/${messageId}/lock/`, { method: "POST" });
       setMessages((items) => items.map((item) => item.id === Number(messageId) ? data.message : item));
-      const conversationsData = await request("/api/conversations/");
-      setConversations(conversationsData.conversations);
+      persistLocalMessage(data.message);
+      await refreshConversations();
       return data.locked;
     } catch (error) {
       notify(error.message);
@@ -936,10 +1277,16 @@ export default function App() {
   }
 
   function scrollToMessage(messageId) {
-    document.getElementById(`message-${messageId}`)?.scrollIntoView({
-      behavior: "smooth",
-      block: "center",
-    });
+    const index = messages.findIndex(
+      (message) => String(message.id) === String(messageId),
+    );
+    if (index !== -1) {
+      virtuosoRef.current?.scrollToIndex({
+        index,
+        align: "center",
+        behavior: "smooth",
+      });
+    }
   }
 
   async function openViewOnce(messageId) {
@@ -972,10 +1319,15 @@ export default function App() {
       });
       if (scope === "me") {
         setMessages((items) => items.filter((item) => item.id !== deletePrompt.id));
+        if (currentUser?.id && active?.id) {
+          deleteLocalMessage(currentUser.id, active.id, deletePrompt.id)
+            .catch((error) => notify(`Could not remove the deleted message locally: ${error.message}`));
+        }
       } else {
         setMessages((items) => items.map((item) => (
           item.id === deletePrompt.id ? result.message : item
         )));
+        persistLocalMessage(result.message);
       }
       setDeletePrompt(null);
       await refreshConversations();
@@ -1144,13 +1496,24 @@ export default function App() {
     }
   }
 
+  async function flushOutgoingQueue() {
+    if (!navigator.onLine) return;
+    const jobs = [...outgoingSendsRef.current.values()].sort(
+      (first, second) => new Date(first.createdAt) - new Date(second.createdAt),
+    );
+    for (const job of jobs) {
+      if (!navigator.onLine) break;
+      await uploadOutgoingMessage(job.clientId);
+    }
+  }
+
   async function uploadOutgoingMessage(clientId) {
     const job = outgoingSendsRef.current.get(clientId);
     if (!job || job.sending) return;
     job.sending = true;
     job.optimisticMessage.send_status = "sending";
     job.optimisticMessage.send_error = "";
-    if (activeConversationIdRef.current === job.conversationId) {
+    if (String(activeConversationIdRef.current) === String(job.conversationId)) {
       setMessages((items) => items.map((item) => (
         item.client_id === clientId ? { ...item, send_status: "sending", send_error: "" } : item
       )));
@@ -1172,6 +1535,22 @@ export default function App() {
       if (totalSize > MAX_ATTACHMENT_TOTAL_SIZE) {
         throw new Error("Attachments must total 25 MB or less.");
       }
+      const thumbnails = await Promise.all(job.files.map(async (selectedFile) => {
+        try {
+          return await createImageThumbnail(selectedFile);
+        } catch (error) {
+          notify(error.message || "Could not create an image preview.");
+          return "";
+        }
+      }));
+      job.optimisticMessage.attachments = job.optimisticMessage.attachments.map(
+        (attachment, index) => ({ ...attachment, preview: thumbnails[index] || "" }),
+      );
+      if (String(activeConversationIdRef.current) === String(job.conversationId)) {
+        setMessages((items) => items.map((item) => (
+          item.client_id === clientId ? job.optimisticMessage : item
+        )));
+      }
 
       const formData = new FormData();
       formData.append("client_id", clientId);
@@ -1180,19 +1559,26 @@ export default function App() {
       if (job.viewOnce) formData.append("is_view_once", "true");
       if (job.voiceNote) formData.append("is_voice_note", "true");
       uploads.forEach((selectedFile) => formData.append("files", selectedFile));
+      thumbnails.forEach((thumbnail) => formData.append("image_previews", thumbnail));
 
       const data = await request(
         `/api/conversations/${job.conversationId}/messages/send/`,
         { method: "POST", body: formData },
       );
+      await removeOutgoingMessage(clientId).catch((error) => {
+        notify(`The message sent, but its local queue entry could not be removed: ${error.message}`);
+      });
+      await saveLocalMessage(currentUser.id, job.conversationId, data.message).catch((error) => {
+        notify(`The message sent, but could not be saved locally: ${error.message}`);
+      });
       outgoingSendsRef.current.delete(clientId);
       job.localUrls.forEach((url) => URL.revokeObjectURL(url));
-      if (activeConversationIdRef.current === job.conversationId) {
+      if (String(activeConversationIdRef.current) === String(job.conversationId)) {
         setMessages((items) => {
-          const next = items.filter((item) => item.client_id !== clientId);
-          const existingIndex = next.findIndex((item) => item.id === data.message.id);
-          if (existingIndex === -1) next.push(data.message);
-          else next[existingIndex] = data.message;
+          const next = items.filter((item) => (
+            item.client_id !== clientId && item.id !== data.message.id
+          ));
+          next.push(data.message);
           return next.sort(
             (first, second) => new Date(first.created_at) - new Date(second.created_at),
           );
@@ -1203,7 +1589,9 @@ export default function App() {
       job.sending = false;
       job.optimisticMessage.send_status = "failed";
       job.optimisticMessage.send_error = error.message;
-      if (activeConversationIdRef.current === job.conversationId) {
+      await saveLocalMessage(currentUser.id, job.conversationId, job.optimisticMessage)
+        .catch((storageError) => notify(`Could not save the failed message locally: ${storageError.message}`));
+      if (String(activeConversationIdRef.current) === String(job.conversationId)) {
         setMessages((items) => items.map((item) => (
           item.client_id === clientId
             ? { ...item, send_status: "failed", send_error: error.message }
@@ -1257,12 +1645,15 @@ export default function App() {
         text: reply.text,
       } : null,
       reactions: [],
-      send_status: "sending",
-      send_error: "",
+      send_status: navigator.onLine ? "sending" : "failed",
+      send_error: navigator.onLine ? "" : "Queued locally; waiting to reconnect.",
     };
+    const createdAt = optimisticMessage.created_at;
     const job = {
       clientId,
-      conversationId: active.id,
+      userId: String(currentUser.id),
+      conversationId: String(active.id),
+      createdAt,
       text: messageText.trim(),
       files: selectedFiles,
       replyId: reply?.id,
@@ -1272,6 +1663,33 @@ export default function App() {
       localUrls: localAttachments.map((attachment) => attachment.local_url),
       sending: false,
     };
+    const durableMessage = {
+      ...optimisticMessage,
+      attachment: null,
+      attachments: localAttachments.map(({ local_file: _localFile, ...attachment }) => ({
+        ...attachment,
+        url: "",
+        local_url: "",
+      })),
+    };
+    try {
+      await saveOutgoingMessage({
+        clientId,
+        userId: String(currentUser.id),
+        conversationId: String(active.id),
+        createdAt,
+        text: job.text,
+        files: selectedFiles,
+        replyId: job.replyId,
+        viewOnce,
+        voiceNote,
+        optimisticMessage: durableMessage,
+      });
+    } catch (error) {
+      localAttachments.forEach((attachment) => URL.revokeObjectURL(attachment.local_url));
+      notify(`Could not queue this message locally: ${error.message}`);
+      return;
+    }
     outgoingSendsRef.current.set(clientId, job);
     scrollToBottomRef.current = true;
     setMessages((items) => [...items, optimisticMessage]);
@@ -1283,7 +1701,7 @@ export default function App() {
     setVoiceBlob(null);
     if (fileInput.current) fileInput.current.value = "";
     if (textarea.current) textarea.current.style.height = "auto";
-    uploadOutgoingMessage(clientId);
+    if (navigator.onLine) uploadOutgoingMessage(clientId);
   }
 
   function selectAttachment(event) {
@@ -1501,11 +1919,20 @@ export default function App() {
                 <div className="chat-person"><button className="icon-button mobile-back" onClick={() => setMobilePane("chats")} aria-label="Back to chats"><ArrowLeft aria-hidden="true" /></button><div className={`avatar avatar-chat ${active.is_group ? "group-avatar" : ""}`}>{active.initials}</div><div><h2>{active.title}</h2><p>{active.subtitle}</p></div></div>
                 <div className="chat-header-actions"><button className="icon-button" aria-label="Search messages" title="Search messages"><Search aria-hidden="true" /></button><button className="icon-button" aria-label="More options" title="More options"><MoreHorizontal aria-hidden="true" /></button></div>
               </header>
-              <div className="messages-area" ref={messagesArea}>
+              <div className="messages-area">
                 <div className="message-intro"><Sparkles className="intro-icon" aria-hidden="true" /><p>{messages.length ? "A little space for your conversation." : "This is the beginning of something good."}</p></div>
-                <div className="message-list">
-                  {messages.map((message) => (
-                    <article id={`message-${message.id}`} className={`message-row ${message.mine ? "mine" : ""} ${active.is_group ? "group-message" : ""} ${message.send_status ? `message-row-${message.send_status}` : ""}`} key={message.id}>
+                <Virtuoso
+                  ref={virtuosoRef}
+                  className="message-virtual-list"
+                  listClassName="message-list"
+                  style={{ height: "100%", flex: 1 }}
+                  data={messages}
+                  computeItemKey={(index, message) => message.client_id || message.id}
+                  initialTopMostItemIndex={Math.max(0, messages.length - 1)}
+                  atBottomThreshold={100}
+                  atBottomStateChange={(atBottom) => { isAtBottomRef.current = atBottom; }}
+                  itemContent={(index, message) => (
+                    <article id={`message-${message.id}`} className={`message-row ${message.mine ? "mine" : ""} ${active.is_group ? "group-message" : ""} ${message.send_status ? `message-row-${message.send_status}` : ""}`} key={message.client_id || message.id}>
                       {!message.mine && <span className="avatar message-avatar" title={message.sender.name} aria-label={`${message.sender.name}'s profile`}>
                         {message.sender.avatar_url && <img src={apiUrl(message.sender.avatar_url)} alt="" onError={(event) => { event.currentTarget.hidden = true; event.currentTarget.nextElementSibling.hidden = false; }} />}
                         <span hidden={Boolean(message.sender.avatar_url)}>{(message.sender.name?.trim()?.[0] || "?").toUpperCase()}</span>
@@ -1527,7 +1954,7 @@ export default function App() {
                           <div className="deleted-message"><Trash2 aria-hidden="true" /><span>{message.mine ? "You deleted this message" : "This message was deleted"}</span></div>
                         ) : (
                           <>
-                            <div className="message-bubble message-bubble-message">
+                            <div className={`message-bubble message-bubble-message ${isImageOnlyMessage(message) ? "message-bubble-images-only" : ""}`}>
                               {message.reply && <>
                                 <button className="message-reply" onClick={() => scrollToMessage(message.reply.id)} title="Jump to replied message">
                                   <strong>{message.reply.sender}</strong>
@@ -1582,8 +2009,8 @@ export default function App() {
                         </div>}
                       </div>
                     </article>
-                  ))}
-                </div>
+                  )}
+                />
               </div>
               <div className="composer-wrap">
                 {reply && <div className="reply-preview"><Reply aria-hidden="true" /><div><strong>Replying to {reply.mine ? "your message" : reply.sender.name}</strong><p>{reply.text || (reply.view_once ? "View-once media" : "Attachment")}</p></div><button className="icon-button" onClick={() => setReply(null)} aria-label="Cancel reply"><X aria-hidden="true" /></button></div>}

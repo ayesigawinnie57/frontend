@@ -1,16 +1,25 @@
+import base64
 import io
+import json
 import os
 import tempfile
 import zipfile
+from urllib.parse import urlencode
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, SimpleTestCase, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
+from channels.testing import WebsocketCommunicator
+from asgiref.sync import async_to_sync, sync_to_async
+from django.conf import settings
 from cloudinary_storage.storage import MediaCloudinaryStorage
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from rest_framework_simplejwt.tokens import AccessToken
+
+from asgi import application
 
 from .models import (
     Conversation,
@@ -23,6 +32,7 @@ from .models import (
     UserPreferences,
 )
 from .storage import CloudinaryMediaStorage
+from .views import _bump_conversation_sync
 
 
 class CloudinaryMediaStorageTests(SimpleTestCase):
@@ -315,6 +325,93 @@ class ChatApiTests(TestCase):
         self.assertEqual(second.status_code, 200)
         self.assertEqual(first.json()["message"]["id"], second.json()["message"]["id"])
         self.assertEqual(Message.objects.filter(conversation=conversation).count(), 1)
+
+    def test_image_upload_stores_a_bounded_client_thumbnail(self):
+        conversation = Conversation.objects.create()
+        conversation.members.add(self.alice, self.bob)
+        endpoint = f"/api/conversations/{conversation.id}/messages/send/"
+        thumbnail = f"data:image/jpeg;base64,{base64.b64encode(b'tiny-preview').decode()}"
+
+        response = self.client.post(
+            endpoint,
+            {
+                "file": SimpleUploadedFile(
+                    "photo.jpg",
+                    b"image-content",
+                    content_type="image/jpeg",
+                ),
+                "image_previews": [thumbnail],
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.json()["message"]["attachments"][0]["preview"],
+            thumbnail,
+        )
+
+        oversized = self.client.post(
+            endpoint,
+            {
+                "file": SimpleUploadedFile(
+                    "photo.jpg",
+                    b"image-content",
+                    content_type="image/jpeg",
+                ),
+                "image_previews": [
+                    "data:image/jpeg;base64," + "A" * (25 * 1024)
+                ],
+            },
+        )
+        self.assertEqual(oversized.status_code, 201)
+        self.assertEqual(
+            oversized.json()["message"]["attachments"][0]["preview"],
+            "",
+        )
+
+    def test_incremental_message_sync_falls_back_after_history_deletion(self):
+        conversation = Conversation.objects.create()
+        conversation.members.add(self.alice, self.bob)
+        endpoint = f"/api/conversations/{conversation.id}/messages/"
+        send_endpoint = f"/api/conversations/{conversation.id}/messages/send/"
+        first = self.client.post(send_endpoint, {"text": "First"})
+        first_message = first.json()["message"]
+
+        self.client.post(send_endpoint, {"text": "Second"})
+        cursor = "?" + urlencode(
+            {
+                "since_history_version": 0,
+                "after": first_message["created_at"],
+                "after_id": first_message["id"],
+            }
+        )
+        incremental = self.client.get(endpoint + cursor)
+
+        self.assertEqual(incremental.status_code, 200)
+        self.assertTrue(incremental.json()["is_incremental"])
+        self.assertEqual(
+            [message["text"] for message in incremental.json()["messages"]],
+            ["Second"],
+        )
+        empty_cursor = self.client.get(
+            endpoint + "?since_history_version=0&after=&after_id=0"
+        )
+        self.assertFalse(empty_cursor.json()["is_incremental"])
+        self.assertEqual(len(empty_cursor.json()["messages"]), 2)
+
+        deleted = self.client.post(
+            f"/api/messages/{first_message['id']}/delete/",
+            json.dumps({"scope": "everyone"}),
+            content_type="application/json",
+        )
+        self.assertEqual(deleted.status_code, 200)
+        after_deletion = self.client.get(endpoint + cursor)
+
+        self.assertEqual(after_deletion.status_code, 200)
+        self.assertFalse(after_deletion.json()["is_incremental"])
+        self.assertEqual(after_deletion.json()["history_version"], 1)
+        self.assertEqual(len(after_deletion.json()["messages"]), 2)
+        self.assertEqual(after_deletion.json()["messages"][0]["text"], "")
 
     def test_messages_support_replies_attachments_and_toggle_reactions(self):
         conversation = Conversation.objects.create()
@@ -895,3 +992,41 @@ class ChatApiTests(TestCase):
                 ).status_code,
                 410,
             )
+
+
+class ChatWebSocketTests(TransactionTestCase):
+    def test_authenticated_socket_syncs_and_receives_conversation_updates(self):
+        user = get_user_model().objects.create_user(
+            username="socket-user", password="StrongPass123!"
+        )
+        conversation = Conversation.objects.create()
+        conversation.members.add(user)
+        token = str(AccessToken.for_user(user))
+        origin = settings.CORS_ALLOWED_ORIGINS[0]
+
+        async def exercise_socket():
+            communicator = WebsocketCommunicator(
+                application,
+                "/ws/chat/",
+                subprotocols=["crushchat", f"bearer.{token}"],
+                headers=[(b"origin", origin.encode())],
+            )
+            connected, protocol = await communicator.connect()
+            self.assertTrue(connected)
+            self.assertEqual(protocol, "crushchat")
+            await communicator.send_json_to(
+                {"type": "sync", "last_synced_at": None}
+            )
+            snapshot = await communicator.receive_json_from()
+            self.assertEqual(snapshot["type"], "sync")
+            self.assertEqual(snapshot["conversations"][0]["id"], conversation.id)
+
+            await sync_to_async(
+                _bump_conversation_sync, thread_sensitive=True
+            )(conversation.id)
+            update = await communicator.receive_json_from()
+            self.assertEqual(update["type"], "conversation.updated")
+            self.assertEqual(update["conversation_id"], conversation.id)
+            await communicator.disconnect()
+
+        async_to_sync(exercise_socket)()

@@ -12,7 +12,7 @@ Start Django in one terminal:
 python -m pip install -r Backend/requirements.txt
 cd Backend
 python manage.py migrate
-python manage.py runserver
+daphne -b 127.0.0.1 -p 8000 asgi:application
 ```
 
 In another terminal, start React:
@@ -35,7 +35,9 @@ The app uses SQLite by default for local development and short-lived bearer toke
 
 The GitHub Actions workflow in `.github/workflows/deploy-pages.yml` builds `frontend/` and deploys it to GitHub Pages. The site uses `https://crushchat.majogadgets.com/` as its custom domain; `frontend/public/CNAME` is included in the Pages artifact. In the GitHub repository settings, set **Pages → Build and deployment → Source** to **GitHub Actions** and **Custom domain** to `crushchat.majogadgets.com`. The workflow points API requests to `https://api.crushchat.majogadgets.com`.
 
-Deploy the Django API to Render using the Docker runtime, the repository root as the build context, and the included `Dockerfile` (also configured in `render.yaml`). The Docker build compiles the React frontend into Django's static files, installs the backend dependencies, and collects static assets; the container startup command runs migrations and starts Gunicorn. Add `DATABASE_URL` using Neon's pooled connection string, and set `DJANGO_DEBUG=0`, `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS=api.crushchat.majogadgets.com`, `DJANGO_CSRF_TRUSTED_ORIGINS=https://crushchat.majogadgets.com`, and `CORS_ALLOWED_ORIGINS=https://crushchat.majogadgets.com`.
+Deploy the Django API to Render using the Docker runtime, the repository root as the build context, and the included `Dockerfile` (also configured in `render.yaml`). The Docker build compiles the React frontend into Django's static files, installs the backend dependencies, and collects static assets; the container startup command runs migrations and starts Daphne for HTTP and WebSocket traffic. Add `DATABASE_URL` using Neon's pooled connection string, and set `DJANGO_DEBUG=0`, `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS=api.crushchat.majogadgets.com`, `DJANGO_CSRF_TRUSTED_ORIGINS=https://crushchat.majogadgets.com`, and `CORS_ALLOWED_ORIGINS=https://crushchat.majogadgets.com,https://ayesigawinnie57.github.io`.
+
+The browser stores user-scoped conversations, messages, and queued sends in IndexedDB and opens a JWT-authenticated WebSocket at `/ws/chat/`. Chats hydrate locally first and request messages after the latest cached cursor; a separate history version forces a full refresh when messages were deleted. Uploaded images display a small blurred thumbnail while the full image loads. Configure `REDIS_URL` on Render to enable cross-process Channels broadcasts; local development uses an in-memory channel layer when Redis is not configured. Images and audio requested by the chat continue to use the existing Cache Storage attachment cache.
 
 Configure DNS with `crushchat` as a CNAME to `ayesigawinnie57.github.io` and `api.crushchat` as a CNAME to the Render service hostname `frontend-8pp4.onrender.com`. Add `api.crushchat.majogadgets.com` to the Render service (declared in `render.yaml`) and remove the old `crushchat.majogadgets.com` custom domain from Render before assigning it to GitHub Pages. Enable HTTPS for the Pages custom domain after DNS verification.
 

@@ -1,4 +1,7 @@
+import base64
+import binascii
 import json
+import logging
 import uuid
 import zlib
 import zipfile
@@ -14,10 +17,13 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
 from django.db.models import Count, F, Q
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 from django.http import FileResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.dateparse import parse_datetime
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
@@ -27,6 +33,7 @@ from rest_framework.exceptions import ValidationError as RestValidationError
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
+from redis.exceptions import RedisError
 
 from .models import (
     Conversation,
@@ -44,6 +51,7 @@ from .models import (
 
 MAX_UPLOAD_SIZE = 25 * 1024 * 1024
 MAX_ATTACHMENTS_PER_MESSAGE = 10
+logger = logging.getLogger(__name__)
 IMAGE_ATTACHMENT_EXTENSIONS = {
     "image/avif": ".avif",
     "image/gif": ".gif",
@@ -68,6 +76,8 @@ DOCX_CONTENT_TYPE = (
 )
 MAX_DOCX_XML_SIZE = 2 * 1024 * 1024
 DOCX_PREVIEW_LENGTH = 400
+MAX_IMAGE_THUMBNAIL_BYTES = 12 * 1024
+IMAGE_THUMBNAIL_PREFIX = "data:image/jpeg;base64,"
 
 
 def _attachment_preview_text(text):
@@ -138,6 +148,25 @@ def _attachment_preview(upload):
     ):
         return _docx_preview(upload)
     return ""
+
+
+def _image_thumbnail_preview(upload, value):
+    if not upload.content_type.startswith("image/"):
+        return ""
+    if (
+        not isinstance(value, str)
+        or not value.startswith(IMAGE_THUMBNAIL_PREFIX)
+        or len(value) > MAX_IMAGE_THUMBNAIL_BYTES * 2
+    ):
+        return ""
+    try:
+        thumbnail = base64.b64decode(
+            value[len(IMAGE_THUMBNAIL_PREFIX):],
+            validate=True,
+        )
+    except (binascii.Error, ValueError):
+        return ""
+    return value if thumbnail and len(thumbnail) <= MAX_IMAGE_THUMBNAIL_BYTES else ""
 
 
 def home(request):
@@ -461,6 +490,7 @@ def _conversation_payload(conversation, user):
         "subtitle": subtitle,
         "members": [_user_payload(member) for member in members],
         "unread_count": unread_messages.count(),
+        "message_history_version": conversation.message_history_version,
         "last_message": (
             {
                 "text": (
@@ -480,10 +510,35 @@ def _conversation_payload(conversation, user):
     }
 
 
-def _bump_conversation_sync(conversation_id):
-    Conversation.objects.filter(id=conversation_id).update(
-        sync_version=F("sync_version") + 1
-    )
+def _bump_conversation_sync(conversation_id, message_history=False):
+    fields = {"sync_version": F("sync_version") + 1}
+    if message_history:
+        fields["message_history_version"] = F("message_history_version") + 1
+    updated = Conversation.objects.filter(id=conversation_id).update(**fields)
+    if updated:
+        transaction.on_commit(
+            lambda: _publish_conversation_update(conversation_id)
+        )
+
+
+def _publish_conversation_update(conversation_id):
+    channel_layer = get_channel_layer()
+    conversation = Conversation.objects.filter(id=conversation_id).first()
+    if channel_layer is None or conversation is None:
+        return
+    event = {
+        "type": "conversation.updated",
+        "conversation_id": conversation_id,
+        "sync_version": conversation.sync_version,
+    }
+    for user_id in conversation.members.values_list("id", flat=True):
+        try:
+            async_to_sync(channel_layer.group_send)(f"chat.user.{user_id}", event)
+        except RedisError:
+            logger.exception(
+                "Could not publish conversation update for conversation %s",
+                conversation_id,
+            )
 
 
 @login_required
@@ -598,8 +653,40 @@ def messages(request, conversation_id):
         conversation.messages.select_related("sender", "reply_to", "reply_to__sender")
         .prefetch_related("reactions", "attachments", "deliveries")
         .exclude(hidden_for_users__user=request.user)
-        .order_by("created_at")
+        .order_by("created_at", "id")
     )
+    is_incremental = False
+    requested_history_version = request.GET.get("since_history_version")
+    if requested_history_version is not None:
+        try:
+            requested_history_version = int(requested_history_version)
+        except ValueError:
+            return _error("Invalid message history version.")
+        if requested_history_version < 0:
+            return _error("Invalid message history version.")
+        after = request.GET.get("after")
+        after_id = request.GET.get("after_id")
+        if (
+            requested_history_version == conversation.message_history_version
+            and after
+            and after_id is not None
+        ):
+            try:
+                after_id = int(after_id)
+            except ValueError:
+                return _error("Invalid message cursor.")
+            if after_id < 0:
+                return _error("Invalid message cursor.")
+            after_datetime = parse_datetime(after)
+            if not after_datetime or after_id < 1:
+                return _error("Invalid message cursor.")
+            if timezone.is_naive(after_datetime):
+                after_datetime = timezone.make_aware(after_datetime)
+            messages_qs = messages_qs.filter(
+                Q(created_at__gt=after_datetime)
+                | Q(created_at=after_datetime, id__gt=after_id)
+            )
+            is_incremental = True
     message_records = list(messages_qs)
     latest_message_at = (
         message_records[-1].created_at if message_records else None
@@ -678,7 +765,12 @@ def messages(request, conversation_id):
         message.reactions_payload = list(reaction_groups.values())
         payload.append(_message_payload(message, request.user.id))
     return JsonResponse(
-        {"messages": payload, "sync_version": conversation.sync_version}
+        {
+            "messages": payload,
+            "sync_version": conversation.sync_version,
+            "history_version": conversation.message_history_version,
+            "is_incremental": is_incremental,
+        }
     )
 
 
@@ -728,7 +820,15 @@ def send_message(request, conversation_id):
             message=reply_to, user=request.user
         ).exists():
             return _error("That message is no longer available to reply to.", 404)
-    previews = [_attachment_preview(upload) for upload in uploads]
+    image_previews = request.POST.getlist("image_previews")
+    previews = [
+        _attachment_preview(upload)
+        or _image_thumbnail_preview(
+            upload,
+            image_previews[index] if index < len(image_previews) else "",
+        )
+        for index, upload in enumerate(uploads)
+    ]
     with transaction.atomic():
         if client_id:
             message, created = Message.objects.get_or_create(
@@ -816,11 +916,11 @@ def delete_message(request, message_id):
         id=message_id,
     )
     if data["scope"] == "me":
-        MessageHiddenForUser.objects.get_or_create(
+        _, created = MessageHiddenForUser.objects.get_or_create(
             message=message, user=request.user
         )
         LockedMessage.objects.filter(message=message, user=request.user).delete()
-        _bump_conversation_sync(message.conversation_id)
+        _bump_conversation_sync(message.conversation_id, message_history=created)
         return JsonResponse({"deleted_for": "me"})
     if message.sender_id != request.user.id:
         return _error("Only the sender can delete a message for everyone.", 403)
@@ -861,7 +961,7 @@ def delete_message(request, message_id):
         MessageViewedBy.objects.filter(message=message).delete()
         for storage, name in media_refs:
             transaction.on_commit(lambda storage=storage, name=name: storage.delete(name))
-        _bump_conversation_sync(message.conversation_id)
+        _bump_conversation_sync(message.conversation_id, message_history=True)
 
     return JsonResponse(
         {

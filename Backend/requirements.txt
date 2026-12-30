@@ -1,4 +1,7 @@
 Django>=5.2,<5.3
+channels>=4.2,<5
+channels-redis>=4.2,<5
+daphne>=4.1,<5
 django-cors-headers>=4.7,<5
 dj-database-url>=2.2,<3
 django-cloudinary-storage>=0.3,<0.4

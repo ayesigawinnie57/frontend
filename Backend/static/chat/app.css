@@ -110,9 +110,10 @@ button { cursor: pointer; }
 .chat-person h2 { margin: 0 0 4px; font: 700 13px "Manrope", sans-serif; }
 .chat-person p { margin: 0; color: #a09da7; font-size: 10px; }
 .chat-header-actions { display: flex; }
-.messages-area { min-height: 0; flex: 1; overflow-y: auto; padding: 24px max(5%, 32px); }
+.messages-area { display: flex; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; padding: 24px max(5%, 32px); }
 .message-intro { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 0 auto 23px; color: #b3afba; font-size: 10px; }
 .intro-icon { color: #d3a3a1; }
+.message-virtual-list { width: 100%; min-height: 0; flex: 1; }
 .message-list { display: flex; max-width: 850px; flex-direction: column; gap: 17px; margin: 0 auto; }
 .message-row { display: flex; align-items: flex-start; gap: 9px; }
 .message-row.mine { justify-content: flex-end; }
@@ -127,6 +128,12 @@ button { cursor: pointer; }
 .mine .message-bubble { border-radius: 15px 4px 15px 15px; background: #7657dc; color: #fff; }
 .message-bubble-message { position: relative; width: fit-content; max-width: 100%; min-width: 40px; padding: 10px 31px 24px 13px; }
 .message-bubble-message > .message-status-ticks { position: absolute; right: 8px; bottom: 5px; }
+.message-bubble-images-only { min-width: 0; padding: 0; overflow: hidden; background: transparent; }
+.mine .message-bubble-images-only { background: transparent; }
+.message-bubble-images-only > .message-media-image { margin: 0; }
+.message-bubble-images-only > .message-status-ticks { right: 7px; bottom: 7px; width: 24px; height: 18px; border-radius: 6px; background: #ffffffdc; }
+.message-bubble-images-only > .message-status-ticks.delivered,
+.message-bubble-images-only > .message-status-ticks.read { width: 24px; }
 .message-bubble-with-reply { min-width: 0; padding: 6px; white-space: normal; }
 .message-reply { display: flex; width: 100%; flex-direction: column; align-items: flex-start; gap: 4px; margin: 0 0 7px; padding: 7px 9px; border: 0; border-left: 3px solid #168c61; border-radius: 4px; background: #f0f2f1; color: #202c33; cursor: pointer; font: inherit; text-align: left; white-space: normal; }
 .message-reply strong { color: #168c61; font-size: 11px; }
@@ -151,8 +158,12 @@ button.message-attachment { width: 100%; text-align: left; font: inherit; cursor
 .document-open, .document-download { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; padding: 5px 7px; border: 0; border-radius: 7px; background: #f3f0fb; color: #6650bd; font: inherit; text-decoration: none; cursor: pointer; }
 .document-open > svg, .document-download > svg { width: 14px; height: 14px; }
 .document-open:hover, .document-download:hover { background: #e9e3fa; }
-.message-media-image { display: block; width: min(360px, 70vw); max-height: 360px; margin-top: 7px; padding: 0; overflow: hidden; border: 0; border-radius: 12px; background: transparent; cursor: zoom-in; }
-.message-media-image img { display: block; width: 100%; height: auto; max-height: 360px; object-fit: contain; border-radius: inherit; }
+.message-media-image { display: block; width: fit-content; max-width: min(360px, 70vw); max-height: 360px; margin-top: 7px; padding: 0; overflow: hidden; border: 0; border-radius: 12px; background: transparent; cursor: zoom-in; }
+.message-image-frame { position: relative; display: block; width: fit-content; max-width: 100%; min-width: 48px; min-height: 48px; overflow: hidden; border-radius: inherit; background: #e9e7eb; }
+.message-image-thumbnail { position: absolute; inset: 0; width: 100%; height: 100%; filter: blur(8px); object-fit: cover; transform: scale(1.08); }
+.message-media-image img.message-image-full { position: relative; display: block; width: auto; height: auto; max-width: min(360px, 70vw); max-height: 360px; object-fit: contain; opacity: 0; transition: opacity .16s ease; }
+.message-image-frame.loaded img.message-image-full { opacity: 1; }
+.message-image-frame.loaded .message-image-thumbnail { display: none; }
 .message-media-video { display: block; width: min(340px, 100%); max-height: 360px; margin-top: 7px; border-radius: 12px; background: #17151b; }
 .message-reactions { display: flex; gap: 5px; margin-top: 6px; }
 .reaction-chip, .add-reaction { padding: 3px 7px; border: 1px solid #eeeaf2; border-radius: 12px; background: #fff; color: #716d78; font-size: 10px; }

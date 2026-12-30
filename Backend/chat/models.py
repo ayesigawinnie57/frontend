@@ -6,6 +6,7 @@ class Conversation(models.Model):
     name = models.CharField(max_length=100, blank=True)
     is_group = models.BooleanField(default=False)
     sync_version = models.PositiveBigIntegerField(default=0)
+    message_history_version = models.PositiveBigIntegerField(default=0)
     members = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name="conversations")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

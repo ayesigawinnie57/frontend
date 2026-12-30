@@ -17,6 +17,7 @@ export default defineConfig(({ command }) => ({
     fs: { allow: [resolve(projectDirectory, "..")] },
     proxy: {
       "/api": { target: "http://127.0.0.1:8000", changeOrigin: true },
+      "/ws": { target: "ws://127.0.0.1:8000", changeOrigin: true, ws: true },
       "/admin": { target: "http://127.0.0.1:8000", changeOrigin: true },
       "/login": { target: "http://127.0.0.1:8000", changeOrigin: true },
       "/logout": { target: "http://127.0.0.1:8000", changeOrigin: true },

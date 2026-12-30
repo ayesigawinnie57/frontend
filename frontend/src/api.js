@@ -13,12 +13,16 @@ export function clearTokens() {
   localStorage.removeItem(REFRESH_TOKEN_KEY);
 }
 
+export function getAccessToken() {
+  return localStorage.getItem(ACCESS_TOKEN_KEY);
+}
+
 function saveTokens(data) {
   localStorage.setItem(ACCESS_TOKEN_KEY, data.access);
   if (data.refresh) localStorage.setItem(REFRESH_TOKEN_KEY, data.refresh);
 }
 
-async function refreshAccessToken() {
+export async function refreshAccessToken() {
   if (!refreshRequest) {
     refreshRequest = (async () => {
       const refresh = localStorage.getItem(REFRESH_TOKEN_KEY);
