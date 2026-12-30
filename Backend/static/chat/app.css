@@ -111,7 +111,11 @@ button { cursor: pointer; }
 .avatar-chat { width: 41px; height: 41px; border-radius: 14px; background: #eee9ff; color: var(--purple); }
 .chat-person h2 { margin: 0 0 4px; font: 700 13px "Manrope", sans-serif; }
 .chat-person p { margin: 0; color: #a09da7; font-size: 10px; }
-.chat-header-actions { display: flex; }
+.chat-header-actions { position: relative; display: flex; }
+.chat-header-search { display: flex; min-width: 180px; max-width: 320px; flex: 1; align-items: center; gap: 8px; margin: 0 12px 0 auto; padding: 8px 12px; border: 1px solid #dfe7e4; border-radius: 12px; background: #f8faf9; color: #68777d; }
+.chat-header-search svg { width: 17px; height: 17px; flex: 0 0 17px; }
+.chat-header-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: #202c33; font: inherit; }
+.chat-header-menu { position: absolute; top: calc(100% + 8px); right: 0; z-index: 20; }
 .messages-area { display: flex; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; padding: 24px max(5%, 32px); }
 .message-intro { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 0 auto 23px; color: #b3afba; font-size: 10px; }
 .intro-icon { color: #d3a3a1; }
@@ -271,7 +275,13 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
 .rail-button:hover, .rail-button.active { background: #e4f4eb; color: #168c61; }
 .rail-button.rail-new { border: 1px solid #e5e8e7; background: white; color: #168c61; font-size: 25px; }
 .rail-spacer { flex: 1; }
-.rail-avatar { border-radius: 50%; background: #dceddf; color: #356b4d; font-size: 13px; font-weight: 700; }
+.rail-avatar { position: relative; overflow: hidden; border-radius: 50%; background: #dceddf; color: #356b4d; font-size: 13px; font-weight: 700; cursor: pointer; }
+.rail-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.rail-avatar span { position: relative; z-index: 1; }
+.rail-avatar img + span { position: absolute; opacity: 0; }
+.profile-avatar-button { position: relative; overflow: hidden; border: 0; padding: 0; cursor: pointer; }
+.profile-avatar-button img { width: 100%; height: 100%; object-fit: cover; }
+.profile-avatar-button img + span { position: absolute; opacity: 0; }
 .desktop-rail form { margin: 0; }
 .sidebar { flex: 0 0 clamp(320px, 31vw, 560px); padding: 18px 0 0; border-right: 1px solid #e6e8e8; background: #fff; }
 .brand-row { min-height: 40px; padding: 0 22px 18px; }

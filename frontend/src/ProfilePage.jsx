@@ -31,6 +31,16 @@ export default function ProfilePage({ settings, onUpdateSettings, onUploadPhoto 
   async function changePhoto(event) {
     const file = event.target.files[0];
     if (!file) return;
+    if (!["image/jpeg", "image/png", "image/gif", "image/webp"].includes(file.type)) {
+      setFeedback("Choose a valid JPG, PNG, GIF, or WebP image.");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setFeedback("Profile photos must be 5 MB or smaller.");
+      event.target.value = "";
+      return;
+    }
     setBusy(true);
     setFeedback("");
     try {

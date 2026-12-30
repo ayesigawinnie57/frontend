@@ -403,6 +403,9 @@ export default function App() {
   const [mobilePane, setMobilePane] = useState("chats");
   const [page, setPage] = useState("chat");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState("");
+  const [chatMenuOpen, setChatMenuOpen] = useState(false);
   const [settingsData, setSettingsData] = useState(null);
   const [lockedMessages, setLockedMessages] = useState([]);
   const [appLocked, setAppLocked] = useState(false);
@@ -427,6 +430,13 @@ export default function App() {
   const file = files[0] || null;
   const viewOnceEligible = files.length === 1
     && VIEW_ONCE_MEDIA_TYPES.has(files[0].type);
+  const visibleMessages = chatSearchQuery.trim()
+    ? messages.filter((message) => (
+      message.text?.toLowerCase().includes(chatSearchQuery.trim().toLowerCase())
+      || message.sender?.name?.toLowerCase().includes(chatSearchQuery.trim().toLowerCase())
+      || message.attachment_name?.toLowerCase().includes(chatSearchQuery.trim().toLowerCase())
+    ))
+    : messages;
 
   useEffect(() => {
     const previewUrls = files.map((selectedFile) => {
@@ -1826,13 +1836,16 @@ export default function App() {
           <button className="rail-button rail-new" onClick={openNewChat} aria-label="New chat" title="New chat"><Plus aria-hidden="true" /></button>
           <button className={`rail-button ${page === "profile" ? "active" : ""}`} onClick={openProfile} aria-label="Profile and settings" title="Profile"><Settings aria-hidden="true" /></button>
           <span className="rail-spacer" />
-          <button className="rail-avatar" type="button" onClick={signOut} aria-label="Sign out">{currentUser.initials}</button>
+          <button className="rail-avatar" type="button" onClick={openProfile} aria-label="Open profile" title="Open profile">
+            {currentUser.avatar_url && <img src={apiUrl(currentUser.avatar_url)} alt="" />}
+            <span>{currentUser.initials}</span>
+          </button>
         </nav>
         <aside className="sidebar">
           <div className="brand-row">
             <a className="brand" href={import.meta.env.BASE_URL} aria-label="CrushChat home"><span className="brand-mark">c</span><span>crush<span className="brand-light">chat</span></span></a>
             <div className="brand-actions">
-              <button className="icon-button camera-button" aria-label="Camera" title="Camera"><Camera aria-hidden="true" /></button>
+              <button className="icon-button camera-button" onClick={openProfile} aria-label="Open profile" title="Open profile"><Camera aria-hidden="true" /></button>
               <button className="text-button desktop-create" onClick={openNewChat} aria-label="Start a new chat" title="Start a new chat"><Plus aria-hidden="true" /></button>
               <button className="icon-button more-button" onClick={() => setMenuOpen((open) => !open)} aria-label="More chat options" title="More options" aria-haspopup="menu" aria-expanded={menuOpen}><MoreHorizontal aria-hidden="true" /></button>
               {menuOpen && <div className="chat-menu" role="menu" ref={menuRef}>
@@ -1901,7 +1914,7 @@ export default function App() {
           <>
           <header className="topbar">
             <div className="breadcrumb">Your space <span>/</span> <b>{active?.title || "Messages"}</b></div>
-            <div className="topbar-right"><span className="secure-label"><ShieldCheck aria-hidden="true" /> A little more personal</span><div className="avatar avatar-small avatar-lilac">{currentUser.avatar_url && <img src={apiUrl(currentUser.avatar_url)} alt="" />}<span>{currentUser.initials}</span></div></div>
+            <div className="topbar-right"><span className="secure-label"><ShieldCheck aria-hidden="true" /> A little more personal</span><button className="avatar avatar-small avatar-lilac profile-avatar-button" type="button" onClick={openProfile} aria-label="Open profile" title="Open profile">{currentUser.avatar_url && <img src={apiUrl(currentUser.avatar_url)} alt="" />}<span>{currentUser.initials}</span></button></div>
           </header>
 
           {!active ? (
@@ -1917,16 +1930,24 @@ export default function App() {
             <section className="chat-view">
               <header className="chat-header">
                 <div className="chat-person"><button className="icon-button mobile-back" onClick={() => setMobilePane("chats")} aria-label="Back to chats"><ArrowLeft aria-hidden="true" /></button><div className={`avatar avatar-chat ${active.is_group ? "group-avatar" : ""}`}>{active.initials}</div><div><h2>{active.title}</h2><p>{active.subtitle}</p></div></div>
-                <div className="chat-header-actions"><button className="icon-button" aria-label="Search messages" title="Search messages"><Search aria-hidden="true" /></button><button className="icon-button" aria-label="More options" title="More options"><MoreHorizontal aria-hidden="true" /></button></div>
+                {chatSearchOpen && <label className="chat-header-search"><Search aria-hidden="true" /><input type="search" value={chatSearchQuery} onChange={(event) => setChatSearchQuery(event.target.value)} placeholder="Search this chat" autoFocus /></label>}
+                <div className="chat-header-actions">
+                  <button className="icon-button" onClick={() => { setChatSearchOpen((open) => !open); setChatSearchQuery(""); }} aria-label={chatSearchOpen ? "Close message search" : "Search messages"} title={chatSearchOpen ? "Close search" : "Search messages"}><Search aria-hidden="true" /></button>
+                  <button className="icon-button" onClick={() => setChatMenuOpen((open) => !open)} aria-label="More conversation options" title="More options" aria-haspopup="menu" aria-expanded={chatMenuOpen}><MoreHorizontal aria-hidden="true" /></button>
+                  {chatMenuOpen && <div className="chat-menu chat-header-menu" role="menu">
+                    <button role="menuitem" onClick={() => { setChatMenuOpen(false); openProfile(); }}><UserRound aria-hidden="true" />Open profile</button>
+                    <button role="menuitem" onClick={() => { setChatMenuOpen(false); markAllRead(); }}><CheckCheck aria-hidden="true" />Mark all read</button>
+                  </div>}
+                </div>
               </header>
               <div className="messages-area">
-                <div className="message-intro"><Sparkles className="intro-icon" aria-hidden="true" /><p>{messages.length ? "A little space for your conversation." : "This is the beginning of something good."}</p></div>
+                <div className="message-intro"><Sparkles className="intro-icon" aria-hidden="true" /><p>{chatSearchQuery.trim() ? `${visibleMessages.length} matching message${visibleMessages.length === 1 ? "" : "s"}` : messages.length ? "A little space for your conversation." : "This is the beginning of something good."}</p></div>
                 <Virtuoso
                   ref={virtuosoRef}
                   className="message-virtual-list"
                   listClassName="message-list"
                   style={{ height: "100%", flex: 1 }}
-                  data={messages}
+                  data={visibleMessages}
                   computeItemKey={(index, message) => message.client_id || message.id}
                   initialTopMostItemIndex={Math.max(0, messages.length - 1)}
                   atBottomThreshold={100}
