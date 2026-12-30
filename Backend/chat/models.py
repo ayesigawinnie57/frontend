@@ -67,6 +67,21 @@ class Message(models.Model):
         return f"{self.sender} · {self.created_at:%Y-%m-%d %H:%M}"
 
 
+class MessageDelivery(models.Model):
+    message = models.ForeignKey(
+        Message, on_delete=models.CASCADE, related_name="deliveries"
+    )
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    delivered_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "user"], name="unique_message_delivery_per_user"
+            )
+        ]
+
+
 class MessageAttachment(models.Model):
     message = models.ForeignKey(
         Message, on_delete=models.CASCADE, related_name="attachments"

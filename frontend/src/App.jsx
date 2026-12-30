@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Camera,
+  Check,
   CheckCheck,
   Download,
   Eye,
@@ -218,6 +219,28 @@ function MessageAttachmentView({
     );
   }
   return <button type="button" className="message-attachment" onClick={() => onDownload(url, name || "attachment")}><Download aria-hidden="true" />{name || "Download attachment"}</button>;
+}
+
+function MessageStatusTicks({ message }) {
+  if (!message.mine || message.send_status) return null;
+  const deliveryTotal = message.delivery_total || 0;
+  const deliveredTo = message.delivered_to || 0;
+  const allDelivered = deliveryTotal > 0 && deliveredTo >= deliveryTotal;
+  const allRead = allDelivered && message.seen_by >= deliveryTotal;
+  const status = allRead ? "read" : allDelivered ? "delivered" : "sent";
+  const label = allRead
+    ? "Read"
+    : allDelivered
+      ? "Delivered"
+      : deliveredTo > 0
+        ? `Delivered to ${deliveredTo} of ${deliveryTotal}`
+        : "Sent";
+
+  return (
+    <span className={`message-status-ticks ${status}`} role="img" aria-label={label} title={label}>
+      {status === "sent" ? <Check aria-hidden="true" /> : <CheckCheck aria-hidden="true" />}
+    </span>
+  );
 }
 
 function AppLockScreen({ onUnlock, onSignOut }) {
@@ -1499,7 +1522,7 @@ export default function App() {
                           {REACTIONS.map((emoji) => <button key={emoji} type="button" aria-label={`React ${emoji}`} onClick={() => { toggleReaction(message.id, emoji); setMobileReactionFor(null); }}>{emoji}</button>)}
                           <button type="button" aria-label="Reply to message" onClick={() => { setReply(message); setMobileReactionFor(null); }}><Reply aria-hidden="true" /></button>
                         </div>}
-                        <div className="message-meta">{(message.mine || active.is_group) && <strong>{message.mine ? "You" : message.sender.name}</strong>}<time>{shortTime(message.created_at)}</time>{message.send_status && <span className="message-send-status" role="status" title={message.send_error}>{message.send_status === "sending" ? "Sending…" : <>Not sent · <button type="button" onClick={() => uploadOutgoingMessage(message.client_id)}>Retry</button></>}</span>}</div>
+                        <div className="message-meta">{(message.mine || active.is_group) && <strong>{message.mine ? "You" : message.sender.name}</strong>}<time>{shortTime(message.created_at)}</time><MessageStatusTicks message={message} />{message.send_status && <span className="message-send-status" role="status" title={message.send_error}>{message.send_status === "sending" ? "Sending…" : <>Not sent · <button type="button" onClick={() => uploadOutgoingMessage(message.client_id)}>Retry</button></>}</span>}</div>
                         {message.is_deleted_for_everyone ? (
                           <div className="deleted-message"><Trash2 aria-hidden="true" /><span>{message.mine ? "You deleted this message" : "This message was deleted"}</span></div>
                         ) : (
@@ -1549,7 +1572,6 @@ export default function App() {
                             {message.reactions.length > 0 && <div className="message-reactions">{message.reactions.map((reaction) => <button className={`reaction-chip ${reaction.mine ? "mine" : ""}`} key={reaction.emoji} onClick={() => toggleReaction(message.id, reaction.emoji)}>{reaction.emoji} {reaction.count}</button>)}</div>}
                           </>
                         )}
-                        {message.mine && message.seen_by > 0 && <span className="seen-indicator">Seen</span>}
                         {!message.is_deleted_for_everyone && !message.client_id && <div className="message-actions">
                           <button className="message-action" onClick={() => setReply(message)}><Reply aria-hidden="true" />Reply</button>
                           <button className="message-action lock-action" onClick={() => toggleMessageLock(message.id)}>{message.locked ? <Eye aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}{message.locked ? "Unlock" : "Lock"}</button>

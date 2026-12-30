@@ -34,6 +34,7 @@ from .models import (
     LockedMessage,
     Message,
     MessageAttachment,
+    MessageDelivery,
     MessageHiddenForUser,
     MessageViewedBy,
     Reaction,
@@ -309,6 +310,16 @@ def _message_payload(message, current_user_id):
             last_read_at__gte=message.created_at,
             user__preferences__read_receipts=True,
         ).exclude(user_id=current_user_id).count()
+    delivered_to = getattr(message, "_delivered_to", None)
+    if delivered_to is None:
+        delivered_to = len(message.deliveries.all())
+    delivery_total = getattr(message, "_delivery_total", None)
+    if delivery_total is None:
+        delivery_total = (
+            max(message.conversation.members.count() - 1, 0)
+            if message.sender_id == current_user_id
+            else 0
+        )
     reaction_groups = {}
     for reaction in message.reactions.all():
         group = reaction_groups.setdefault(
@@ -368,6 +379,8 @@ def _message_payload(message, current_user_id):
         "mine": message.sender_id == current_user_id,
         "locked": is_locked,
         "seen_by": seen_by,
+        "delivered_to": delivered_to,
+        "delivery_total": delivery_total,
         "text": "" if hidden or deleted_for_everyone else message.text,
         "attachment": first_attachment["url"] if first_attachment else None,
         "attachment_name": first_attachment["name"] if first_attachment else None,
@@ -581,19 +594,80 @@ def create_group(request):
 @require_GET
 def messages(request, conversation_id):
     conversation = get_object_or_404(Conversation, id=conversation_id, members=request.user)
-    ConversationRead.objects.update_or_create(
-        conversation=conversation,
-        user=request.user,
-        defaults={"last_read_at": timezone.now()},
-    )
     messages_qs = (
         conversation.messages.select_related("sender", "reply_to", "reply_to__sender")
-        .prefetch_related("reactions", "attachments")
+        .prefetch_related("reactions", "attachments", "deliveries")
         .exclude(hidden_for_users__user=request.user)
         .order_by("created_at")
     )
+    message_records = list(messages_qs)
+    latest_message_at = (
+        message_records[-1].created_at if message_records else None
+    )
+    latest_received_at = max(
+        (
+            message.created_at
+            for message in message_records
+            if message.sender_id != request.user.id
+        ),
+        default=None,
+    )
+    read_state = ConversationRead.objects.filter(
+        conversation=conversation, user=request.user
+    ).first()
+    read_state_changed = bool(
+        latest_received_at
+        and (read_state is None or read_state.last_read_at < latest_received_at)
+    )
+    if read_state_changed:
+        ConversationRead.objects.update_or_create(
+            conversation=conversation,
+            user=request.user,
+            defaults={"last_read_at": latest_message_at},
+        )
+
+    received_message_ids = [
+        message.id
+        for message in message_records
+        if message.sender_id != request.user.id
+    ]
+    already_delivered_ids = set(
+        MessageDelivery.objects.filter(
+            user=request.user, message_id__in=received_message_ids
+        ).values_list("message_id", flat=True)
+    )
+    new_delivery_ids = [
+        message_id
+        for message_id in received_message_ids
+        if message_id not in already_delivered_ids
+    ]
+    if new_delivery_ids:
+        MessageDelivery.objects.bulk_create(
+            [
+                MessageDelivery(message_id=message_id, user=request.user)
+                for message_id in new_delivery_ids
+            ],
+            ignore_conflicts=True,
+        )
+    if message_records:
+        delivered_counts = dict(
+            MessageDelivery.objects.filter(message_id__in=[m.id for m in message_records])
+            .values("message_id")
+            .annotate(total=Count("id"))
+            .values_list("message_id", "total")
+        )
+        delivery_total = max(conversation.members.count() - 1, 0)
+        for message in message_records:
+            message._delivered_to = delivered_counts.get(message.id, 0)
+            message._delivery_total = (
+                delivery_total if message.sender_id == request.user.id else 0
+            )
+    if read_state_changed or new_delivery_ids:
+        _bump_conversation_sync(conversation.id)
+        conversation.refresh_from_db(fields=["sync_version"])
+
     payload = []
-    for message in messages_qs:
+    for message in message_records:
         reaction_groups = {}
         for reaction in message.reactions.all():
             group = reaction_groups.setdefault(
@@ -1140,6 +1214,7 @@ def mark_all_read(request):
             user=request.user,
             defaults={"last_read_at": now},
         )
+        _bump_conversation_sync(conversation.id)
     return JsonResponse({"marked_read": conversations.count()})
 
 

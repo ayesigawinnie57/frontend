@@ -262,6 +262,34 @@ class ChatApiTests(TestCase):
             [],
         )
 
+    def test_message_delivery_and_read_receipts_update_sender_ticks(self):
+        conversation = Conversation.objects.create()
+        conversation.members.add(self.alice, self.bob)
+        UserPreferences.objects.update_or_create(
+            user=self.bob, defaults={"read_receipts": True}
+        )
+        endpoint = f"/api/conversations/{conversation.id}/messages/"
+        sent = self.client.post(
+            f"/api/conversations/{conversation.id}/messages/send/",
+            {"text": "Track delivery"},
+        )
+        message_id = sent.json()["message"]["id"]
+        self.assertEqual(sent.json()["message"]["delivered_to"], 0)
+        self.assertEqual(sent.json()["message"]["delivery_total"], 1)
+
+        self.client.force_login(self.bob)
+        received = self.client.get(endpoint)
+        self.assertEqual(received.status_code, 200)
+        self.assertEqual(received.json()["messages"][0]["delivered_to"], 1)
+        self.assertEqual(received.json()["sync_version"], 2)
+        self.assertEqual(self.client.get(endpoint).json()["sync_version"], 2)
+
+        self.client.force_login(self.alice)
+        sent_snapshot = self.client.get(endpoint).json()["messages"][0]
+        self.assertEqual(sent_snapshot["id"], message_id)
+        self.assertEqual(sent_snapshot["delivered_to"], 1)
+        self.assertEqual(sent_snapshot["seen_by"], 1)
+
     def test_conversations_endpoint_returns_member_conversations(self):
         conversation = Conversation.objects.create()
         conversation.members.add(self.alice, self.bob)

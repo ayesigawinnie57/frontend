@@ -186,8 +186,8 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
 .reply-preview p { overflow: hidden; margin: 2px 0 0; color: #96909f; text-overflow: ellipsis; white-space: nowrap; }
 .reply-preview .icon-button { width: 27px; height: 27px; flex-basis: 27px; font-size: 16px; }
 .file-preview { display: flex; max-height: 220px; flex-direction: column; align-items: stretch; gap: 8px; overflow-y: auto; background: #f9f7f4; color: #817c88; }
-.file-preview-list { display: flex; flex-direction: column; gap: 5px; }
-.file-preview-item { display: flex; min-width: 0; align-items: center; gap: 7px; }
+.file-preview-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.file-preview-item { display: flex; min-width: 0; align-items: center; gap: 7px; padding: 5px; overflow: hidden; border: 1px solid #eeeaf2; border-radius: 9px; background: #fff; }
 .file-preview-media { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 7px; background: #eeeaf2; object-fit: cover; }
 .file-preview-item > svg { width: 17px; height: 17px; flex: 0 0 17px; }
 .file-preview-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -541,6 +541,10 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
 .message-content { min-width: 0; }
 .message-meta { align-items: baseline; }
 .message-meta strong { color: #45554f; font-size: 10px; font-weight: 700; }
+.message-status-ticks { display: inline-flex; width: 15px; height: 14px; flex: 0 0 15px; align-items: center; justify-content: center; color: #899a91; vertical-align: middle; }
+.message-status-ticks > svg { width: 14px; height: 14px; }
+.message-status-ticks.delivered { width: 18px; flex-basis: 18px; color: #899a91; }
+.message-status-ticks.read { width: 18px; flex-basis: 18px; color: #2a9bd7; }
 .message-send-status { margin-left: 3px; color: #718078; font-size: 9px; white-space: nowrap; }
 .message-send-status button { padding: 0; border: 0; background: transparent; color: #a5483c; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
 .message-bubble-with-reply { border-radius: 12px; }
