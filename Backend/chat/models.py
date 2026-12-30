@@ -50,10 +50,18 @@ class Message(models.Model):
     is_voice_note = models.BooleanField(default=False)
     is_view_once = models.BooleanField(default=False)
     is_deleted_for_everyone = models.BooleanField(default=False)
+    client_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["sender", "client_id"],
+                condition=models.Q(client_id__isnull=False),
+                name="unique_message_sender_client_id",
+            )
+        ]
 
     def __str__(self):
         return f"{self.sender} · {self.created_at:%Y-%m-%d %H:%M}"

@@ -129,13 +129,28 @@ function MessageAttachmentView({
   onDocumentPreview,
   onDownload,
 }) {
-  const { url, name, content_type: contentType, preview } = attachment;
+  const {
+    url,
+    local_url: localUrl,
+    local_file: localFile,
+    name,
+    content_type: contentType,
+    preview,
+  } = attachment;
   const label = name || "Attachment";
   const fileDetails = {
     attachment_content_type: contentType,
     attachment_name: name,
   };
 
+  if (localUrl && voiceNote) {
+    return <audio className="message-attachment audio" src={localUrl} controls />;
+  }
+  if (localUrl && VIEW_ONCE_MEDIA_TYPES.has(contentType)) {
+    return contentType.startsWith("video/")
+      ? <video className="message-media-video" controls preload="metadata" src={localUrl} />
+      : <button type="button" className="message-media-image" onClick={() => onImagePreview({ src: localUrl, alt: label })} aria-label={`Preview ${label}`}><img src={localUrl} alt="" loading="lazy" decoding="async" /></button>;
+  }
   if (voiceNote) {
     return <ProtectedAsset as="audio" className="message-attachment audio" src={url} userId={userId} conversationId={conversationId} controls />;
   }
@@ -153,17 +168,19 @@ function MessageAttachmentView({
             <strong>{label}</strong>
             {preview
               ? <p>{preview}</p>
-              : <ProtectedAsset
-                as="iframe"
-                className="pdf-page-preview"
-                src={`${url}#page=1&toolbar=0&navpanes=0&scrollbar=0`}
-                userId={userId}
-                conversationId={conversationId}
-                title={`First page preview of ${label}`}
-                loading="lazy"
-                tabIndex="-1"
-                aria-hidden="true"
-              />}
+              : localUrl
+                ? <iframe className="pdf-page-preview" src={`${localUrl}#page=1&toolbar=0&navpanes=0&scrollbar=0`} title={`First page preview of ${label}`} loading="lazy" tabIndex="-1" aria-hidden="true" />
+                : <ProtectedAsset
+                  as="iframe"
+                  className="pdf-page-preview"
+                  src={`${url}#page=1&toolbar=0&navpanes=0&scrollbar=0`}
+                  userId={userId}
+                  conversationId={conversationId}
+                  title={`First page preview of ${label}`}
+                  loading="lazy"
+                  tabIndex="-1"
+                  aria-hidden="true"
+                />}
           </div>
         </div>
         <div className="document-actions">
@@ -184,7 +201,7 @@ function MessageAttachmentView({
           </div>
         </div>
         <div className="document-actions">
-          <button type="button" className="document-open" onClick={() => onDocumentPreview({ url, name: label, type: "docx" })}><Eye aria-hidden="true" />Preview</button>
+          <button type="button" className="document-open" onClick={() => onDocumentPreview({ url, name: label, type: "docx", file: localFile })}><Eye aria-hidden="true" />Preview</button>
           <button type="button" className="document-download" onClick={() => onDownload(url, name || "attachment")} aria-label={`Download ${label}`}><Download aria-hidden="true" />Download</button>
         </div>
       </div>
@@ -284,7 +301,6 @@ export default function App() {
   const [settingsData, setSettingsData] = useState(null);
   const [lockedMessages, setLockedMessages] = useState([]);
   const [appLocked, setAppLocked] = useState(false);
-  const [busy, setBusy] = useState(false);
   const newChatDialog = useRef(null);
   const groupDialog = useRef(null);
   const menuRef = useRef(null);
@@ -301,6 +317,8 @@ export default function App() {
   const syncVersionsRef = useRef(new Map());
   const conversationVersionsRef = useRef(new Map());
   const attachmentCacheErrorRef = useRef(false);
+  const outgoingSendsRef = useRef(new Map());
+  const filePreparationsRef = useRef(new WeakMap());
   const file = files[0] || null;
   const viewOnceEligible = files.length === 1
     && VIEW_ONCE_MEDIA_TYPES.has(files[0].type);
@@ -337,7 +355,15 @@ export default function App() {
     syncVersionsRef.current.set(conversationId, data.sync_version);
     conversationVersionsRef.current.set(conversationId, data.sync_version);
     setMessagesConversationId(conversationId);
-    setMessages(data.messages);
+    const serverClientIds = new Set(
+      data.messages.map((message) => message.client_id).filter(Boolean),
+    );
+    const pendingMessages = [...outgoingSendsRef.current.values()]
+      .filter((job) => job.conversationId === conversationId && !serverClientIds.has(job.clientId))
+      .map((job) => job.optimisticMessage);
+    setMessages([...data.messages, ...pendingMessages].sort(
+      (first, second) => new Date(first.created_at) - new Date(second.created_at),
+    ));
     return true;
   }
 
@@ -422,6 +448,10 @@ export default function App() {
   }
 
   function clearAuthState() {
+    for (const job of outgoingSendsRef.current.values()) {
+      job.localUrls.forEach((url) => URL.revokeObjectURL(url));
+    }
+    outgoingSendsRef.current.clear();
     if (currentUser?.id) {
       clearUserAttachmentCaches(currentUser.id).catch(() => {
         notify("Could not clear locally cached attachments.");
@@ -441,11 +471,13 @@ export default function App() {
 
   async function downloadAttachment(url, name) {
     try {
-      const cached = currentUser?.id && active?.id
+      const cached = !url.startsWith("blob:") && currentUser?.id && active?.id
         ? await getCachedAttachment(currentUser.id, active.id, url)
         : null;
       const response = cached || (
-        currentUser?.id && active?.id
+        url.startsWith("blob:")
+          ? await fetch(url)
+          : currentUser?.id && active?.id
           ? await cacheAttachment(currentUser.id, active.id, url)
           : await apiFetch(url)
       );
@@ -582,7 +614,11 @@ export default function App() {
       || appLocked
     ) return undefined;
     let cancelled = false;
-    synchronizeAttachmentCache(currentUser.id, active.id, messages)
+    synchronizeAttachmentCache(
+      currentUser.id,
+      active.id,
+      messages.filter((message) => !message.client_id),
+    )
       .then(() => {
         attachmentCacheErrorRef.current = false;
       })
@@ -644,11 +680,13 @@ export default function App() {
         if (documentPreview.file) {
           content = await documentPreview.file.arrayBuffer();
         } else {
-          const cached = currentUser?.id && active?.id
+          const cached = !documentPreview.url.startsWith("blob:") && currentUser?.id && active?.id
             ? await getCachedAttachment(currentUser.id, active.id, documentPreview.url)
             : null;
           const response = cached || (
-            currentUser?.id && active?.id
+            documentPreview.url.startsWith("blob:")
+              ? await fetch(documentPreview.url)
+              : currentUser?.id && active?.id
               ? await cacheAttachment(currentUser.id, active.id, documentPreview.url)
               : await apiFetch(documentPreview.url)
           );
@@ -1084,41 +1122,139 @@ export default function App() {
     }
   }
 
+  async function uploadOutgoingMessage(clientId) {
+    const job = outgoingSendsRef.current.get(clientId);
+    if (!job || job.sending) return;
+    job.sending = true;
+    job.optimisticMessage.send_status = "sending";
+    job.optimisticMessage.send_error = "";
+    if (activeConversationIdRef.current === job.conversationId) {
+      setMessages((items) => items.map((item) => (
+        item.client_id === clientId ? { ...item, send_status: "sending", send_error: "" } : item
+      )));
+    }
+
+    try {
+      const uploads = await Promise.all(job.files.map(
+        (selectedFile) => filePreparationsRef.current.get(selectedFile)
+          || Promise.resolve(selectedFile),
+      ));
+      const totalSize = uploads.reduce((size, selectedFile) => size + selectedFile.size, 0);
+      if (totalSize > MAX_ATTACHMENT_TOTAL_SIZE) {
+        throw new Error("Attachments must total 25 MB or less.");
+      }
+
+      const formData = new FormData();
+      formData.append("client_id", clientId);
+      formData.append("text", job.text);
+      if (job.replyId) formData.append("reply_to", job.replyId);
+      if (job.viewOnce) formData.append("is_view_once", "true");
+      if (job.voiceNote) formData.append("is_voice_note", "true");
+      uploads.forEach((selectedFile) => formData.append("files", selectedFile));
+
+      const data = await request(
+        `/api/conversations/${job.conversationId}/messages/send/`,
+        { method: "POST", body: formData },
+      );
+      outgoingSendsRef.current.delete(clientId);
+      job.localUrls.forEach((url) => URL.revokeObjectURL(url));
+      if (activeConversationIdRef.current === job.conversationId) {
+        setMessages((items) => {
+          const next = items.filter((item) => item.client_id !== clientId);
+          const existingIndex = next.findIndex((item) => item.id === data.message.id);
+          if (existingIndex === -1) next.push(data.message);
+          else next[existingIndex] = data.message;
+          return next.sort(
+            (first, second) => new Date(first.created_at) - new Date(second.created_at),
+          );
+        });
+      }
+      refreshConversations().catch((error) => notify(error.message));
+    } catch (error) {
+      job.sending = false;
+      job.optimisticMessage.send_status = "failed";
+      job.optimisticMessage.send_error = error.message;
+      if (activeConversationIdRef.current === job.conversationId) {
+        setMessages((items) => items.map((item) => (
+          item.client_id === clientId
+            ? { ...item, send_status: "failed", send_error: error.message }
+            : item
+        )));
+      }
+    }
+  }
+
   async function sendMessage(event) {
     event.preventDefault();
     if (!active || (!messageText.trim() && !files.length && !voiceBlob)) return;
-    const formData = new FormData();
-    formData.append("text", messageText.trim());
-    if (reply) formData.append("reply_to", reply.id);
-    if (viewOnce) formData.append("is_view_once", "true");
-    if (voiceBlob) {
-      formData.append("files", voiceBlob, "voice-note.webm");
-      formData.append("is_voice_note", "true");
-    } else {
-      files.forEach((selectedFile) => formData.append("files", selectedFile));
-    }
-    setBusy(true);
-    try {
-      const data = await request(`/api/conversations/${active.id}/messages/send/`, {
-        method: "POST",
-        body: formData,
-      });
-      scrollToBottomRef.current = true;
-      setMessages((items) => [...items, data.message]);
-      setMessageText("");
-      setReply(null);
-      setFiles([]);
-      setEmojiPickerOpen(false);
-      setViewOnce(false);
-      setVoiceBlob(null);
-      if (fileInput.current) fileInput.current.value = "";
-      if (textarea.current) textarea.current.style.height = "auto";
-      await refreshConversations();
-    } catch (error) {
-      notify(error.message);
-    } finally {
-      setBusy(false);
-    }
+    const clientId = crypto.randomUUID();
+    const voiceNote = Boolean(voiceBlob);
+    const selectedFiles = voiceNote
+      ? [new File([voiceBlob], "voice-note.webm", { type: voiceBlob.type || "audio/webm" })]
+      : files;
+    const localAttachments = selectedFiles.map((selectedFile, index) => {
+      const localUrl = URL.createObjectURL(selectedFile);
+      return {
+        id: `${clientId}-${index}`,
+        url: localUrl,
+        local_url: localUrl,
+        local_file: selectedFile,
+        name: selectedFile.name,
+        content_type: selectedFile.type || "application/octet-stream",
+        preview: "",
+      };
+    });
+    const optimisticMessage = {
+      id: `local-${clientId}`,
+      client_id: clientId,
+      sender: currentUser,
+      created_at: new Date().toISOString(),
+      mine: true,
+      locked: false,
+      seen_by: 0,
+      text: messageText.trim(),
+      attachment: localAttachments[0]?.url || null,
+      attachments: localAttachments,
+      is_voice_note: voiceNote,
+      view_once: viewOnce,
+      view_once_available: false,
+      view_once_opened: false,
+      view_once_media_type: selectedFiles[0]?.type.startsWith("video/") ? "video" : "image",
+      is_deleted_for_everyone: false,
+      reply: reply ? {
+        id: reply.id,
+        sender: reply.mine ? "You" : reply.sender.name,
+        view_once: reply.view_once,
+        text: reply.text,
+      } : null,
+      reactions: [],
+      send_status: "sending",
+      send_error: "",
+    };
+    const job = {
+      clientId,
+      conversationId: active.id,
+      text: messageText.trim(),
+      files: selectedFiles,
+      replyId: reply?.id,
+      viewOnce,
+      voiceNote,
+      optimisticMessage,
+      localUrls: localAttachments.map((attachment) => attachment.local_url),
+      sending: false,
+    };
+    outgoingSendsRef.current.set(clientId, job);
+    scrollToBottomRef.current = true;
+    setMessages((items) => [...items, optimisticMessage]);
+    setMessageText("");
+    setReply(null);
+    setFiles([]);
+    setEmojiPickerOpen(false);
+    setViewOnce(false);
+    setVoiceBlob(null);
+    if (fileInput.current) fileInput.current.value = "";
+    if (textarea.current) textarea.current.style.height = "auto";
+    uploadOutgoingMessage(clientId);
   }
 
   async function selectAttachment(event) {
@@ -1129,26 +1265,33 @@ export default function App() {
       notify("You can attach up to 10 files to one message.");
       return;
     }
-    setBusy(true);
-    try {
-      const preparedFiles = [];
-      for (const selectedFile of selectedFiles) {
-        preparedFiles.push(await optimizeChatImage(selectedFile));
-      }
-      const totalSize = preparedFiles.reduce((size, selectedFile) => size + selectedFile.size, 0);
-      if (totalSize > MAX_ATTACHMENT_TOTAL_SIZE) {
-        throw new Error("Attachments must total 25 MB or less.");
-      }
-      setFiles(preparedFiles);
-      setVoiceBlob(null);
-      if (preparedFiles.length !== 1 || !VIEW_ONCE_MEDIA_TYPES.has(preparedFiles[0].type)) {
-        setViewOnce(false);
-      }
-    } catch (error) {
-      notify(error.message || "Could not prepare this image for sending.");
-    } finally {
-      setBusy(false);
+    setFiles(selectedFiles);
+    setVoiceBlob(null);
+    if (selectedFiles.length !== 1 || !VIEW_ONCE_MEDIA_TYPES.has(selectedFiles[0].type)) {
+      setViewOnce(false);
     }
+
+    const preparedByFile = new Map();
+    const preparation = selectedFiles.map((selectedFile) => {
+      const prepared = optimizeChatImage(selectedFile).catch((error) => {
+        notify(error.message || "Could not optimize this image; sending the original file.");
+        return selectedFile;
+      });
+      preparedByFile.set(selectedFile, prepared);
+      filePreparationsRef.current.set(selectedFile, prepared);
+      return prepared;
+    });
+    Promise.all(preparation).then((preparedFiles) => {
+      const totalSize = preparedFiles.reduce((size, selectedFile) => size + selectedFile.size, 0);
+      setFiles((current) => {
+        if (!selectedFiles.some((selectedFile) => current.includes(selectedFile))) return current;
+        if (totalSize > MAX_ATTACHMENT_TOTAL_SIZE) {
+          notify("Attachments must total 25 MB or less.");
+          return current.filter((selectedFile) => !selectedFiles.includes(selectedFile));
+        }
+        return current.map((selectedFile) => preparedByFile.get(selectedFile) || selectedFile);
+      });
+    });
   }
 
   async function toggleRecording() {
@@ -1350,7 +1493,7 @@ export default function App() {
                 <div className="message-intro"><Sparkles className="intro-icon" aria-hidden="true" /><p>{messages.length ? "A little space for your conversation." : "This is the beginning of something good."}</p></div>
                 <div className="message-list">
                   {messages.map((message) => (
-                    <article id={`message-${message.id}`} className={`message-row ${message.mine ? "mine" : ""} ${active.is_group ? "group-message" : ""}`} key={message.id}>
+                    <article id={`message-${message.id}`} className={`message-row ${message.mine ? "mine" : ""} ${active.is_group ? "group-message" : ""} ${message.send_status ? `message-row-${message.send_status}` : ""}`} key={message.id}>
                       {!message.mine && <span className="avatar message-avatar" title={message.sender.name} aria-label={`${message.sender.name}'s profile`}>
                         {message.sender.avatar_url && <img src={apiUrl(message.sender.avatar_url)} alt="" onError={(event) => { event.currentTarget.hidden = true; event.currentTarget.nextElementSibling.hidden = false; }} />}
                         <span hidden={Boolean(message.sender.avatar_url)}>{(message.sender.name?.trim()?.[0] || "?").toUpperCase()}</span>
@@ -1367,7 +1510,7 @@ export default function App() {
                           {REACTIONS.map((emoji) => <button key={emoji} type="button" aria-label={`React ${emoji}`} onClick={() => { toggleReaction(message.id, emoji); setMobileReactionFor(null); }}>{emoji}</button>)}
                           <button type="button" aria-label="Reply to message" onClick={() => { setReply(message); setMobileReactionFor(null); }}><Reply aria-hidden="true" /></button>
                         </div>}
-                        <div className="message-meta">{(message.mine || active.is_group) && <strong>{message.mine ? "You" : message.sender.name}</strong>}<time>{shortTime(message.created_at)}</time></div>
+                        <div className="message-meta">{(message.mine || active.is_group) && <strong>{message.mine ? "You" : message.sender.name}</strong>}<time>{shortTime(message.created_at)}</time>{message.send_status && <span className="message-send-status" role="status" title={message.send_error}>{message.send_status === "sending" ? "Sending…" : <>Not sent · <button type="button" onClick={() => uploadOutgoingMessage(message.client_id)}>Retry</button></>}</span>}</div>
                         {message.is_deleted_for_everyone ? (
                           <div className="deleted-message"><Trash2 aria-hidden="true" /><span>{message.mine ? "You deleted this message" : "This message was deleted"}</span></div>
                         ) : (
@@ -1418,7 +1561,7 @@ export default function App() {
                           </>
                         )}
                         {message.mine && message.seen_by > 0 && <span className="seen-indicator">Seen</span>}
-                        {!message.is_deleted_for_everyone && <div className="message-actions">
+                        {!message.is_deleted_for_everyone && !message.client_id && <div className="message-actions">
                           <button className="message-action" onClick={() => setReply(message)}><Reply aria-hidden="true" />Reply</button>
                           <button className="message-action lock-action" onClick={() => toggleMessageLock(message.id)}>{message.locked ? <Eye aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}{message.locked ? "Unlock" : "Lock"}</button>
                           <div className="reaction-picker">{REACTIONS.map((emoji) => <button className="message-action" key={emoji} aria-label={`React ${emoji}`} onClick={() => toggleReaction(message.id, emoji)}>{emoji}</button>)}</div>
@@ -1491,7 +1634,7 @@ export default function App() {
                     </div>}
                   </div>
                   <textarea ref={textarea} rows="1" value={messageText} onChange={(event) => { setMessageText(event.target.value); event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 120)}px`; }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form.requestSubmit(); } }} placeholder={files.length === 1 ? `Add a message with ${file.name}...` : files.length > 1 ? `Add a message with ${files.length} files...` : "Write something nice..."} aria-label="Message" />
-                  <div className="composer-tools"><button type="button" className="composer-action" onClick={toggleRecording} aria-label={recording ? "Stop recording" : "Record a voice note"} title={recording ? "Stop recording" : "Record a voice note"}>{recording ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}</button><button className="send-button" type="submit" disabled={busy} aria-label="Send message" title="Send message"><Send aria-hidden="true" /></button></div>
+                  <div className="composer-tools"><button type="button" className="composer-action" onClick={toggleRecording} aria-label={recording ? "Stop recording" : "Record a voice note"} title={recording ? "Stop recording" : "Record a voice note"}>{recording ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}</button><button className="send-button" type="submit" disabled={!messageText.trim() && !files.length && !voiceBlob} aria-label="Send message" title="Send message"><Send aria-hidden="true" /></button></div>
                 </form>
                 <div className="composer-hint">Press <kbd>Enter</kbd> to send <span>·</span> <kbd>Shift + Enter</kbd> for a new line</div>
               </div>
@@ -1533,7 +1676,9 @@ export default function App() {
       {imagePreview && <div className="image-preview-backdrop">
         <section className="image-preview-panel" role="dialog" aria-modal="true" aria-label="Image preview">
           <button className="icon-button image-preview-close" onClick={() => setImagePreview(null)} aria-label="Close image preview" autoFocus><X aria-hidden="true" /></button>
-          <ProtectedAsset className="image-preview-media" src={imagePreview.src} alt={imagePreview.alt} userId={currentUser?.id} conversationId={active?.id} />
+          {imagePreview.src.startsWith("blob:")
+            ? <img className="image-preview-media" src={imagePreview.src} alt={imagePreview.alt} />
+            : <ProtectedAsset className="image-preview-media" src={imagePreview.src} alt={imagePreview.alt} userId={currentUser?.id} conversationId={active?.id} />}
         </section>
       </div>}
       {documentPreview && <div className="document-preview-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setDocumentPreview(null); }}>
@@ -1549,7 +1694,9 @@ export default function App() {
               {documentPreviewError && <p className="document-preview-error" role="alert">{documentPreviewError}</p>}
               <div className="document-preview-docx" ref={documentPreviewContent} />
             </div>
-            : <ProtectedAsset as="iframe" className="document-preview-frame" src={documentPreview.url} title={documentPreview.name} userId={currentUser?.id} conversationId={active?.id} />}
+            : documentPreview.url.startsWith("blob:")
+              ? <iframe className="document-preview-frame" src={documentPreview.url} title={documentPreview.name} />
+              : <ProtectedAsset as="iframe" className="document-preview-frame" src={documentPreview.url} title={documentPreview.name} userId={currentUser?.id} conversationId={active?.id} />}
         </section>
       </div>}
       {deletePrompt && <div className="message-action-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setDeletePrompt(null); }}>

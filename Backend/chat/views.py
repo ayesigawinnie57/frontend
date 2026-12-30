@@ -351,6 +351,11 @@ def _message_payload(message, current_user_id):
     )
     return {
         "id": message.id,
+        "client_id": (
+            str(message.client_id)
+            if message.sender_id == current_user_id and message.client_id
+            else None
+        ),
         "sender": _user_payload(message.sender),
         "created_at": message.created_at.isoformat(),
         "mine": message.sender_id == current_user_id,
@@ -610,6 +615,12 @@ def conversation_sync(request, conversation_id):
 @require_POST
 def send_message(request, conversation_id):
     conversation = get_object_or_404(Conversation, id=conversation_id, members=request.user)
+    client_id = request.POST.get("client_id")
+    if client_id:
+        try:
+            client_id = uuid.UUID(client_id)
+        except (AttributeError, TypeError, ValueError):
+            return _error("Invalid message identifier.")
     text = request.POST.get("text", "").strip()
     uploads = request.FILES.getlist("files") or request.FILES.getlist("file")
     voice = request.POST.get("is_voice_note") == "true"
@@ -638,14 +649,32 @@ def send_message(request, conversation_id):
             return _error("That message is no longer available to reply to.", 404)
     previews = [_attachment_preview(upload) for upload in uploads]
     with transaction.atomic():
-        message = Message.objects.create(
-            conversation=conversation,
-            sender=request.user,
-            text=text,
-            reply_to=reply_to,
-            is_voice_note=voice,
-            is_view_once=view_once,
-        )
+        if client_id:
+            message, created = Message.objects.get_or_create(
+                sender=request.user,
+                client_id=client_id,
+                defaults={
+                    "conversation": conversation,
+                    "text": text,
+                    "reply_to": reply_to,
+                    "is_voice_note": voice,
+                    "is_view_once": view_once,
+                },
+            )
+            if not created:
+                message.reactions_payload = []
+                return JsonResponse(
+                    {"message": _message_payload(message, request.user.id)}
+                )
+        else:
+            message = Message.objects.create(
+                conversation=conversation,
+                sender=request.user,
+                text=text,
+                reply_to=reply_to,
+                is_voice_note=voice,
+                is_view_once=view_once,
+            )
         for upload, preview in zip(uploads, previews):
             MessageAttachment.objects.create(
                 message=message,

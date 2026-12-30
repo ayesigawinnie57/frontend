@@ -541,6 +541,8 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
 .message-content { min-width: 0; }
 .message-meta { align-items: baseline; }
 .message-meta strong { color: #45554f; font-size: 10px; font-weight: 700; }
+.message-send-status { margin-left: 3px; color: #718078; font-size: 9px; white-space: nowrap; }
+.message-send-status button { padding: 0; border: 0; background: transparent; color: #a5483c; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
 .message-bubble-with-reply { border-radius: 12px; }
 .mine .message-bubble-with-reply { background: #d9fdd3; }
 .message-reply:hover { background: #e7ece9; }

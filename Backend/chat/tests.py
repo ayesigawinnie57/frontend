@@ -274,6 +274,20 @@ class ChatApiTests(TestCase):
         self.assertEqual(payload[0]["id"], conversation.id)
         self.assertEqual(payload[0]["sync_version"], 0)
 
+    def test_retrying_message_with_same_client_id_does_not_duplicate_it(self):
+        conversation = Conversation.objects.create()
+        conversation.members.add(self.alice, self.bob)
+        endpoint = f"/api/conversations/{conversation.id}/messages/send/"
+        payload = {"text": "Only send once", "client_id": "5b1cfd96-e04b-49a5-883d-7ba84db592dd"}
+
+        first = self.client.post(endpoint, payload)
+        second = self.client.post(endpoint, payload)
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.json()["message"]["id"], second.json()["message"]["id"])
+        self.assertEqual(Message.objects.filter(conversation=conversation).count(), 1)
+
     def test_messages_support_replies_attachments_and_toggle_reactions(self):
         conversation = Conversation.objects.create()
         conversation.members.add(self.alice, self.bob)
