@@ -318,7 +318,6 @@ export default function App() {
   const conversationVersionsRef = useRef(new Map());
   const attachmentCacheErrorRef = useRef(false);
   const outgoingSendsRef = useRef(new Map());
-  const filePreparationsRef = useRef(new WeakMap());
   const file = files[0] || null;
   const viewOnceEligible = files.length === 1
     && VIEW_ONCE_MEDIA_TYPES.has(files[0].type);
@@ -1135,10 +1134,17 @@ export default function App() {
     }
 
     try {
-      const uploads = await Promise.all(job.files.map(
-        (selectedFile) => filePreparationsRef.current.get(selectedFile)
-          || Promise.resolve(selectedFile),
-      ));
+      const uploads = await Promise.all(job.files.map(async (selectedFile) => {
+        if (!selectedFile.type.startsWith("image/") || selectedFile.type === "image/gif") {
+          return selectedFile;
+        }
+        try {
+          return await optimizeChatImage(selectedFile);
+        } catch (error) {
+          notify(error.message || "Could not optimize this image; uploading the original.");
+          return selectedFile;
+        }
+      }));
       const totalSize = uploads.reduce((size, selectedFile) => size + selectedFile.size, 0);
       if (totalSize > MAX_ATTACHMENT_TOTAL_SIZE) {
         throw new Error("Attachments must total 25 MB or less.");
@@ -1199,7 +1205,7 @@ export default function App() {
         url: localUrl,
         local_url: localUrl,
         local_file: selectedFile,
-        name: selectedFile.name,
+        name: selectedFile.type.startsWith("image/") ? "CrushChat image" : selectedFile.name,
         content_type: selectedFile.type || "application/octet-stream",
         preview: "",
       };
@@ -1257,7 +1263,7 @@ export default function App() {
     uploadOutgoingMessage(clientId);
   }
 
-  async function selectAttachment(event) {
+  function selectAttachment(event) {
     const selectedFiles = Array.from(event.target.files || []);
     event.target.value = "";
     if (!selectedFiles.length) return;
@@ -1265,33 +1271,16 @@ export default function App() {
       notify("You can attach up to 10 files to one message.");
       return;
     }
+    const totalSize = selectedFiles.reduce((size, selectedFile) => size + selectedFile.size, 0);
+    if (totalSize > MAX_ATTACHMENT_TOTAL_SIZE) {
+      notify("Attachments must total 25 MB or less.");
+      return;
+    }
     setFiles(selectedFiles);
     setVoiceBlob(null);
     if (selectedFiles.length !== 1 || !VIEW_ONCE_MEDIA_TYPES.has(selectedFiles[0].type)) {
       setViewOnce(false);
     }
-
-    const preparedByFile = new Map();
-    const preparation = selectedFiles.map((selectedFile) => {
-      const prepared = optimizeChatImage(selectedFile).catch((error) => {
-        notify(error.message || "Could not optimize this image; sending the original file.");
-        return selectedFile;
-      });
-      preparedByFile.set(selectedFile, prepared);
-      filePreparationsRef.current.set(selectedFile, prepared);
-      return prepared;
-    });
-    Promise.all(preparation).then((preparedFiles) => {
-      const totalSize = preparedFiles.reduce((size, selectedFile) => size + selectedFile.size, 0);
-      setFiles((current) => {
-        if (!selectedFiles.some((selectedFile) => current.includes(selectedFile))) return current;
-        if (totalSize > MAX_ATTACHMENT_TOTAL_SIZE) {
-          notify("Attachments must total 25 MB or less.");
-          return current.filter((selectedFile) => !selectedFiles.includes(selectedFile));
-        }
-        return current.map((selectedFile) => preparedByFile.get(selectedFile) || selectedFile);
-      });
-    });
   }
 
   async function toggleRecording() {
@@ -1591,16 +1580,16 @@ export default function App() {
                           {previewUrl && isVideo
                             ? <video className="file-preview-media" src={previewUrl} muted playsInline />
                             : previewUrl && isImage
-                              ? <img className="file-preview-media" src={previewUrl} alt={`Preview of ${selectedFile.name}`} />
+                              ? <img className="file-preview-media" src={previewUrl} alt={`Preview of ${isImage ? "CrushChat image" : selectedFile.name}`} />
                               : <File className="file-preview-file-icon" aria-hidden="true" />}
-                          <span className="file-preview-name" title={selectedFile.name}>{selectedFile.name}</span>
+                          <span className="file-preview-name" title={isImage ? "CrushChat image" : selectedFile.name}>{isImage ? "CrushChat image" : selectedFile.name}</span>
                           {(isPdf || isDocx) && <button type="button" className="file-preview-action" disabled={!previewUrl} onClick={() => setDocumentPreview({
                             url: previewUrl,
                             name: selectedFile.name,
                             type: isDocx ? "docx" : "pdf",
                             file: isDocx ? selectedFile : undefined,
                           })}><Eye aria-hidden="true" />Preview</button>}
-                          <button type="button" className="file-preview-remove" onClick={() => { setFiles((current) => current.filter((_, selectedIndex) => selectedIndex !== index)); setViewOnce(false); }} aria-label={`Remove ${selectedFile.name}`}><X aria-hidden="true" /></button>
+                          <button type="button" className="file-preview-remove" onClick={() => { setFiles((current) => current.filter((_, selectedIndex) => selectedIndex !== index)); setViewOnce(false); }} aria-label={`Remove ${isImage ? "CrushChat image" : selectedFile.name}`}><X aria-hidden="true" /></button>
                         </div>
                       );
                     })}

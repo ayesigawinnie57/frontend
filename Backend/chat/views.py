@@ -43,6 +43,13 @@ from .models import (
 
 MAX_UPLOAD_SIZE = 25 * 1024 * 1024
 MAX_ATTACHMENTS_PER_MESSAGE = 10
+IMAGE_ATTACHMENT_EXTENSIONS = {
+    "image/avif": ".avif",
+    "image/gif": ".gif",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+}
 ALLOWED_REACTIONS = {"❤️", "👍", "😂", "😮", "✨"}
 VIEW_ONCE_MEDIA_TYPES = {
     "image/avif",
@@ -676,10 +683,14 @@ def send_message(request, conversation_id):
                 is_view_once=view_once,
             )
         for upload, preview in zip(uploads, previews):
+            attachment_name = upload.name
+            if upload.content_type.startswith("image/"):
+                extension = IMAGE_ATTACHMENT_EXTENSIONS.get(upload.content_type, ".img")
+                attachment_name = f"CrushChat-IMG-{uuid.uuid4().hex[:12]}{extension}"
             MessageAttachment.objects.create(
                 message=message,
                 file=upload,
-                name=upload.name,
+                name=attachment_name,
                 content_type=upload.content_type or "",
                 preview=preview,
             )

@@ -311,6 +311,17 @@ class ChatApiTests(TestCase):
         self.assertEqual(
             attached.json()["message"]["attachment_content_type"], "text/plain"
         )
+
+        image = SimpleUploadedFile(
+            "private-photo-name.png",
+            b"\x89PNG\r\n\x1a\nimage",
+            content_type="image/png",
+        )
+        attached_image = self.client.post(endpoint, {"file": image})
+        self.assertEqual(attached_image.status_code, 201)
+        image_name = attached_image.json()["message"]["attachments"][0]["name"]
+        self.assertRegex(image_name, r"^CrushChat-IMG-[a-f0-9]{12}\.png$")
+        self.assertNotIn("private-photo-name", image_name)
         attachment_url = attached.json()["message"]["attachment"]
         document_preview = self.client.get(attachment_url)
         self.assertEqual(document_preview.status_code, 200)
