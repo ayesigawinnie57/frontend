@@ -36,7 +36,7 @@ export default defineConfig(({ command }) => ({
       output: {
         entryFileNames: isGithubPages ? "app-[hash].js" : "app.js",
         chunkFileNames: "chunk-[hash].js",
-        assetFileNames: "[name][extname]",
+        assetFileNames: isGithubPages ? "assets/[name]-[hash][extname]" : "[name][extname]",
       },
     },
   },
