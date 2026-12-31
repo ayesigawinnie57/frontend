@@ -76,6 +76,8 @@ button { cursor: pointer; }
 .note-spark > svg { width: 16px; height: 16px; }
 .logout-button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px; border: 0; border-top: 1px solid var(--line); background: transparent; color: #9995a1; font-size: 10px; text-align: left; }
 .logout-button:hover { color: var(--purple); }
+.install-app-button { display: flex; width: 100%; align-items: center; justify-content: center; gap: 8px; margin: 8px 0; padding: 10px 12px; border: 1px solid #bcdcc9; border-radius: 12px; background: #edf8f1; color: #168c61; font-weight: 700; cursor: pointer; }
+.install-app-button svg { width: 17px; height: 17px; }
 
 .main-panel { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; background: #fff; }
 .topbar { display: flex; height: 68px; flex: 0 0 68px; align-items: center; justify-content: space-between; padding: 0 34px; border-bottom: 1px solid #f1eff2; }

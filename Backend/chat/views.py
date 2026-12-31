@@ -19,7 +19,7 @@ from django.db import transaction
 from django.db.models import Count, F, Q
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
-from django.http import FileResponse, JsonResponse
+from django.http import FileResponse, HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -180,6 +180,75 @@ def home(request):
     if not request.user.is_authenticated:
         return redirect("login")
     return render(request, "chat.html")
+
+
+def pwa_manifest(request):
+    return JsonResponse({
+        "name": "CrushChat",
+        "short_name": "CrushChat",
+        "description": "Your people, closer.",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "orientation": "portrait-primary",
+        "background_color": "#f8f7f4",
+        "theme_color": "#16a66a",
+        "icons": [
+            {
+                "src": "/static/chat/icons/icon-192.png",
+                "sizes": "192x192",
+                "type": "image/png",
+                "purpose": "any",
+            },
+            {
+                "src": "/static/chat/icons/icon-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "any",
+            },
+            {
+                "src": "/static/chat/icons/icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "maskable",
+            },
+        ],
+    })
+
+
+def pwa_service_worker(request):
+    content = """
+const CACHE_NAME = "crushchat-pwa-v1";
+const APP_SHELL = ["/", "/static/chat/app.css", "/static/chat/build/app.js", "/manifest.webmanifest"];
+self.addEventListener("install", (event) => {
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
+  self.skipWaiting();
+});
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((names) => Promise.all(names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name))))
+      .then(() => self.clients.claim())
+  );
+});
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws/")) return;
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        if (response.ok && url.origin === self.location.origin) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
+        return response;
+      })
+      .catch(() => caches.match(request).then((cached) => cached || caches.match("/")))
+  );
+});
+"""
+    return HttpResponse(content, content_type="application/javascript")
 
 
 class ReactivatingLoginView(LoginView):

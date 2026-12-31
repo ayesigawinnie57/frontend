@@ -408,6 +408,8 @@ export default function App() {
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchQuery, setChatSearchQuery] = useState("");
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState(null);
+  const [installHint, setInstallHint] = useState(false);
   const [settingsData, setSettingsData] = useState(null);
   const [lockedMessages, setLockedMessages] = useState([]);
   const [appLocked, setAppLocked] = useState(false);
@@ -432,6 +434,30 @@ export default function App() {
   const file = files[0] || null;
   const viewOnceEligible = files.length === 1
     && VIEW_ONCE_MEDIA_TYPES.has(files[0].type);
+
+  useEffect(() => {
+    function captureInstallPrompt(event) {
+      event.preventDefault();
+      setInstallPrompt(event);
+    }
+    window.addEventListener("beforeinstallprompt", captureInstallPrompt);
+    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
+    setInstallHint(isIos && !isStandalone);
+    return () => window.removeEventListener("beforeinstallprompt", captureInstallPrompt);
+  }, []);
+
+  async function installApp() {
+    if (installPrompt) {
+      installPrompt.prompt();
+      await installPrompt.userChoice;
+      setInstallPrompt(null);
+      return;
+    }
+    if (installHint) {
+      notify("On iPhone or iPad, tap Share, then Add to Home Screen.");
+    }
+  }
   const visibleMessages = chatSearchQuery.trim()
     ? messages.filter((message) => (
       message.text?.toLowerCase().includes(chatSearchQuery.trim().toLowerCase())
@@ -1838,6 +1864,7 @@ export default function App() {
           <button className="rail-button rail-new" onClick={openNewChat} aria-label="New chat" title="New chat"><Plus aria-hidden="true" /></button>
           <button className={`rail-button ${page === "posts" ? "active" : ""}`} onClick={() => setPage("posts")} aria-label="Posts" title="Posts"><Rss aria-hidden="true" /></button>
           <button className={`rail-button ${page === "settings" ? "active" : ""}`} onClick={openSettings} aria-label="Settings" title="Settings"><Settings aria-hidden="true" /></button>
+          {(installPrompt || installHint) && <button className="rail-button" onClick={installApp} aria-label="Download CrushChat" title="Download app"><Download aria-hidden="true" /></button>}
           <span className="rail-spacer" />
           <button className="rail-avatar" type="button" onClick={openProfile} aria-label="Open profile" title="Open profile">
             {currentUser.avatar_url && <img src={apiUrl(currentUser.avatar_url)} alt="" />}
@@ -1873,6 +1900,7 @@ export default function App() {
           </nav>
           <div className="sidebar-bottom">
             <div className="sidebar-note"><span className="note-spark"><Sparkles aria-hidden="true" /></span><span>Little moments make<br />the best conversations.</span></div>
+            {(installPrompt || installHint) && <button className="install-app-button" type="button" onClick={installApp}><Download aria-hidden="true" />Download app</button>}
             <button className="logout-button" type="button" onClick={signOut}><LogOut aria-hidden="true" />Sign out</button>
           </div>
         </aside>

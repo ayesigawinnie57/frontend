@@ -5,6 +5,8 @@ from . import views
 
 
 urlpatterns = [
+    path("manifest.webmanifest", views.pwa_manifest, name="pwa-manifest"),
+    path("sw.js", views.pwa_service_worker, name="pwa-service-worker"),
     path("", views.home, name="home"),
     path("signup/", views.signup, name="signup"),
     path("login/", views.ReactivatingLoginView.as_view(template_name="auth.html"), name="login"),
