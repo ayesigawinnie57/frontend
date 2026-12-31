@@ -23,6 +23,7 @@ urlpatterns = [
     path("api/posts/", views.posts, name="api-posts"),
     path("api/posts/<int:post_id>/like/", views.toggle_post_like, name="api-post-like"),
     path("api/posts/<int:post_id>/repost/", views.toggle_post_repost, name="api-post-repost"),
+    path("api/posts/<int:post_id>/comments/", views.add_post_comment, name="api-post-comments"),
     path("api/posts/<int:post_id>/download/", views.download_post, name="api-post-download"),
     path("api/events/", views.events, name="api-events"),
     path("api/events/<int:event_id>/attendance/", views.event_attendance, name="api-event-attendance"),

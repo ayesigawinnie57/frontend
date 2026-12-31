@@ -14,6 +14,26 @@ import {
 } from "lucide-react";
 import { apiFetch, apiUrl } from "./api.js";
 
+function PostVideo({ src }) {
+  const videoRef = useRef(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        video.play().catch(() => {});
+      } else {
+        video.pause();
+      }
+    }, { threshold: 0.65 });
+    observer.observe(video);
+    return () => observer.disconnect();
+  }, []);
+
+  return <video ref={videoRef} className="post-video" src={src} controls loop muted playsInline preload="metadata" />;
+}
+
 export default function PostsPage({ currentUser, onMessage }) {
   const [posts, setPosts] = useState([]);
   const [expanded, setExpanded] = useState(false);
@@ -25,6 +45,10 @@ export default function PostsPage({ currentUser, onMessage }) {
   const [publishing, setPublishing] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [notifications, setNotifications] = useState([]);
+  const [openComments, setOpenComments] = useState({});
+  const [commentTexts, setCommentTexts] = useState({});
+  const [repostPost, setRepostPost] = useState(null);
+  const [repostNote, setRepostNote] = useState("");
   const [event, setEvent] = useState({
     title: "",
     description: "",
@@ -110,18 +134,59 @@ export default function PostsPage({ currentUser, onMessage }) {
   }
 
   async function toggleLike(postId) {
+    const previous = posts.find((post) => post.id === postId);
+    if (!previous) return;
+    setPosts((current) => current.map((post) => post.id === postId
+      ? { ...post, liked: !post.liked, likes: post.likes + (post.liked ? -1 : 1) }
+      : post));
     const response = await apiFetch(`/api/posts/${postId}/like/`, { method: "POST" });
+    if (response.ok) {
+      const updated = await response.json();
+      setPosts((current) => current.map((post) => post.id === postId ? updated : post));
+    } else {
+      setPosts((current) => current.map((post) => post.id === postId ? previous : post));
+    }
+  }
+
+  async function submitRepost(formEvent) {
+    formEvent.preventDefault();
+    if (!repostPost) return;
+    const formData = new FormData();
+    formData.append("note", repostNote);
+    const response = await apiFetch(`/api/posts/${repostPost.id}/repost/`, {
+      method: "POST",
+      body: formData,
+    });
+    if (response.ok) {
+      const updated = await response.json();
+      setPosts((current) => current.map((post) => post.id === repostPost.id ? updated : post));
+      setRepostPost(null);
+      setRepostNote("");
+    }
+  }
+
+  async function undoRepost(postId) {
+    const response = await apiFetch(`/api/posts/${postId}/repost/`, { method: "POST" });
     if (response.ok) {
       const updated = await response.json();
       setPosts((current) => current.map((post) => post.id === postId ? updated : post));
     }
   }
 
-  async function toggleRepost(postId) {
-    const response = await apiFetch(`/api/posts/${postId}/repost/`, { method: "POST" });
+  async function addComment(formEvent, postId) {
+    formEvent.preventDefault();
+    const comment = (commentTexts[postId] || "").trim();
+    if (!comment) return;
+    const formData = new FormData();
+    formData.append("text", comment);
+    const response = await apiFetch(`/api/posts/${postId}/comments/`, {
+      method: "POST",
+      body: formData,
+    });
     if (response.ok) {
       const updated = await response.json();
       setPosts((current) => current.map((post) => post.id === postId ? updated : post));
+      setCommentTexts((current) => ({ ...current, [postId]: "" }));
     }
   }
 
@@ -141,65 +206,65 @@ export default function PostsPage({ currentUser, onMessage }) {
         ? { ...current, event: updated }
         : current);
     }
+  }
 
-    async function openEventDetails(post) {
-      setEventDetails(post);
-    }
+  function openEventDetails(post) {
+    setEventDetails(post);
+  }
 
-    async function saveEventChanges(formEvent) {
-      formEvent.preventDefault();
-      setPublishing(true);
-      setFeedback("");
-      try {
-        const formData = new FormData();
-        Object.entries(editingEvent).forEach(([key, value]) => {
-          if (value !== null && value !== undefined) formData.append(key, value);
-        });
-        if (cover) formData.append("cover", cover);
-        const response = await apiFetch(`/api/events/${editingEvent.id}/`, {
-          method: "POST",
-          body: formData,
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.error || "Could not update event.");
-        setPosts((current) => current.map((post) => post.event?.id === editingEvent.id
-          ? { ...post, event: data }
-          : post));
-        setEventDetails((current) => current?.event?.id === editingEvent.id
-          ? { ...current, event: data }
-          : current);
-        setEditingEvent(null);
-        setCover(null);
-      } catch (error) {
-        setFeedback(error.message);
-      } finally {
-        setPublishing(false);
-      }
-    }
-
-    async function cancelEvent(eventId) {
+  async function saveEventChanges(formEvent) {
+    formEvent.preventDefault();
+    setPublishing(true);
+    setFeedback("");
+    try {
       const formData = new FormData();
-      formData.append("status", "cancelled");
-      const response = await apiFetch(`/api/events/${eventId}/`, {
+      Object.entries(editingEvent).forEach(([key, value]) => {
+        if (value !== null && value !== undefined) formData.append(key, value);
+      });
+      if (cover) formData.append("cover", cover);
+      const response = await apiFetch(`/api/events/${editingEvent.id}/`, {
         method: "POST",
         body: formData,
       });
-      if (response.ok) {
-        const data = await response.json();
-        setPosts((current) => current.map((post) => post.event?.id === eventId
-          ? { ...post, event: data }
-          : post));
-        setEventDetails(null);
-      }
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Could not update event.");
+      setPosts((current) => current.map((post) => post.event?.id === editingEvent.id
+        ? { ...post, event: data }
+        : post));
+      setEventDetails((current) => current?.event?.id === editingEvent.id
+        ? { ...current, event: data }
+        : current);
+      setEditingEvent(null);
+      setCover(null);
+    } catch (error) {
+      setFeedback(error.message);
+    } finally {
+      setPublishing(false);
     }
+  }
 
-    async function deleteEvent(eventId) {
-      if (!window.confirm("Delete this event permanently?")) return;
-      const response = await apiFetch(`/api/events/${eventId}/`, { method: "DELETE" });
-      if (response.ok) {
-        setPosts((current) => current.filter((post) => post.event?.id !== eventId));
-        setEventDetails(null);
-      }
+  async function cancelEvent(eventId) {
+    const formData = new FormData();
+    formData.append("status", "cancelled");
+    const response = await apiFetch(`/api/events/${eventId}/`, {
+      method: "POST",
+      body: formData,
+    });
+    if (response.ok) {
+      const data = await response.json();
+      setPosts((current) => current.map((post) => post.event?.id === eventId
+        ? { ...post, event: data }
+        : post));
+      setEventDetails(null);
+    }
+  }
+
+  async function deleteEvent(eventId) {
+    if (!window.confirm("Delete this event permanently?")) return;
+    const response = await apiFetch(`/api/events/${eventId}/`, { method: "DELETE" });
+    if (response.ok) {
+      setPosts((current) => current.filter((post) => post.event?.id !== eventId));
+      setEventDetails(null);
     }
   }
 
@@ -308,7 +373,7 @@ export default function PostsPage({ currentUser, onMessage }) {
               </div>
               {post.text && <p className="post-text">{post.text}</p>}
               {post.image && <img className="post-image" src={apiUrl(post.image)} alt="Post attachment" />}
-              {post.attachments?.filter((attachment) => attachment.content_type.startsWith("video/")).map((attachment) => <video className="post-video" key={attachment.id} src={apiUrl(attachment.url)} controls />)}
+              {post.attachments?.filter((attachment) => attachment.content_type.startsWith("video/")).map((attachment) => <PostVideo key={attachment.id} src={apiUrl(attachment.url)} />)}
               {post.event && <section className="event-card" onClick={() => openEventDetails(post)}>
                 {post.event.cover && <img src={apiUrl(post.event.cover)} alt={`${post.event.title} cover`} />}
                 <div className="event-card-body">
@@ -328,15 +393,40 @@ export default function PostsPage({ currentUser, onMessage }) {
               </section>}
               <div className="post-actions">
                 <button type="button" className={post.liked ? "active" : ""} onClick={() => toggleLike(post.id)} aria-label={post.liked ? "Unlike post" : "Like post"}><Heart />{post.likes}</button>
-                <button type="button" className={post.reposted ? "active" : ""} onClick={() => toggleRepost(post.id)} aria-label={post.reposted ? "Undo repost" : "Repost"}><Repeat2 />{post.reposts}</button>
-                <button type="button" onClick={() => onMessage(post.username)} disabled={post.username === currentUser.username}><MessageCircle />Message</button>
+                <button type="button" className={post.reposted ? "active" : ""} onClick={() => post.reposted ? undoRepost(post.id) : setRepostPost(post)} aria-label={post.reposted ? "Undo repost" : "Repost"}><Repeat2 />{post.reposts}</button>
+                <button type="button" onClick={() => setOpenComments((current) => ({ ...current, [post.id]: !current[post.id] }))} aria-label="Show comments"><MessageCircle />{post.comments?.length || 0}</button>
                 <button type="button" onClick={() => downloadPost(post)}><Download />Download</button>
                 <button type="button" onClick={() => sharePost(post)}><Share2 />Share</button>
               </div>
+              {openComments[post.id] && <section className="post-comments">
+                <div className="post-comments-list">
+                  {post.comments?.length ? post.comments.map((comment) => <div className="post-comment" key={comment.id}>
+                    <span className="avatar post-avatar">{comment.avatar_url
+                      ? <img src={apiUrl(comment.avatar_url)} alt="" />
+                      : comment.author?.slice(0, 1).toUpperCase()}</span>
+                    <div><strong>{comment.author}</strong><p>{comment.text}</p></div>
+                  </div>) : <p className="post-comments-empty">No comments yet.</p>}
+                </div>
+                <form className="post-comment-form" onSubmit={(formEvent) => addComment(formEvent, post.id)}>
+                  <input value={commentTexts[post.id] || ""} onChange={(event) => setCommentTexts((current) => ({ ...current, [post.id]: event.target.value }))} maxLength="2000" placeholder="Write a comment..." aria-label={`Comment on ${post.author}'s post`} />
+                  <button type="submit" className="primary-button" disabled={!(commentTexts[post.id] || "").trim()}><Send />Comment</button>
+                </form>
+              </section>}
             </article>
           )) : <div className="posts-empty"><Repeat2 /><h2>No posts yet</h2><p>Share your first moment above.</p></div>}
         </div>
       </div>
+
+      {repostPost && <div className="post-modal-backdrop" role="presentation" onMouseDown={(item) => item.target === item.currentTarget && setRepostPost(null)}>
+        <section className="repost-modal" role="dialog" aria-modal="true" aria-labelledby="repost-title">
+          <header><div><p className="eyebrow">Repost</p><h2 id="repost-title">Share this post</h2></div><button type="button" onClick={() => setRepostPost(null)} aria-label="Close repost editor"><X /></button></header>
+          <form onSubmit={submitRepost}>
+            <textarea value={repostNote} onChange={(event) => setRepostNote(event.target.value)} maxLength="1000" rows="4" placeholder="Add a note (optional)" />
+            <div className="repost-preview"><strong>{repostPost.author}</strong><p>{repostPost.text || "Shared post"}</p></div>
+            <div className="event-modal-actions"><button type="button" onClick={() => setRepostPost(null)}>Cancel</button><button type="submit" className="primary-button">Repost</button></div>
+          </form>
+        </section>
+      </div>}
 
       {eventDetails && <div className="post-modal-backdrop" role="presentation" onMouseDown={(item) => item.target === item.currentTarget && setEventDetails(null)}>
         <section className="event-modal event-details-modal" role="dialog" aria-modal="true" aria-labelledby="event-details-title">

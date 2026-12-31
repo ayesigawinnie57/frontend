@@ -207,6 +207,26 @@ button { cursor: pointer; }
 .post-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px; padding-top: 12px; border-top: 1px solid #edf0ef; }
 .post-actions button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 9px; border: 0; border-radius: 9px; background: transparent; color: #667781; cursor: pointer; }
 .post-actions button:hover, .post-actions button.active { background: #e4f4eb; color: #168c61; }
+.post-comments { margin-top: 14px; padding-top: 14px; border-top: 1px solid #edf0ef; }
+.post-comments-list { display: grid; gap: 11px; }
+.post-comment { display: flex; align-items: flex-start; gap: 9px; }
+.post-comment .post-avatar { width: 34px; height: 34px; flex-basis: 34px; font-size: 11px; }
+.post-comment > div { flex: 1; padding: 9px 11px; border-radius: 4px 12px 12px 12px; background: #f3f6f4; }
+.post-comment strong { display: block; margin-bottom: 3px; color: #202c33; font-size: 12px; }
+.post-comment p { margin: 0; color: #39474e; font-size: 13px; white-space: pre-wrap; }
+.post-comments-empty { margin: 0; color: #667781; font-size: 12px; }
+.post-comment-form { display: flex; gap: 8px; margin-top: 12px; }
+.post-comment-form input { min-width: 0; flex: 1; padding: 10px 12px; border: 1px solid #dfe5e2; border-radius: 22px; outline: 0; }
+.post-comment-form input:focus { border-color: #16a66a; box-shadow: 0 0 0 3px #16a66a18; }
+.post-comment-form .primary-button { display: inline-flex; align-items: center; gap: 6px; }
+.repost-modal { width: min(560px, 100%); border-radius: 16px; background: #fff; overflow: hidden; }
+.repost-modal > header { display: flex; align-items: center; justify-content: space-between; padding: 20px 22px; border-bottom: 1px solid #e7e9e9; }
+.repost-modal > header h2 { margin: 3px 0 0; }
+.repost-modal > header button { display: grid; width: 36px; height: 36px; place-items: center; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
+.repost-modal form { display: grid; gap: 14px; padding: 22px; }
+.repost-modal textarea { width: 100%; box-sizing: border-box; padding: 11px 12px; border: 1px solid #dfe5e2; border-radius: 12px; resize: vertical; font: inherit; }
+.repost-preview { padding: 12px; border: 1px solid #e1e6e4; border-radius: 12px; background: #f8faf9; }
+.repost-preview p { margin: 6px 0 0; color: #667781; white-space: pre-wrap; }
 .posts-empty { padding: 48px 16px; color: #667781; text-align: center; }
 .posts-empty svg { width: 34px; height: 34px; }
 .posts-empty h2 { margin: 10px 0 4px; color: #202c33; }

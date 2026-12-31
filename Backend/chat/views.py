@@ -49,6 +49,7 @@ from .models import (
     MessageViewedBy,
     Post,
     PostAttachment,
+    PostComment,
     PostLike,
     PostRepost,
     Reaction,
@@ -384,6 +385,20 @@ def _post_payload(post, user):
         "likes": post.likes.count(),
         "reposted": post.reposts.filter(user=user).exists(),
         "reposts": post.reposts.count(),
+        "repost_note": (
+            post.reposts.filter(user=user).values_list("note", flat=True).first() or ""
+        ),
+        "comments": [
+            {
+                "id": comment.id,
+                "author": _user_payload(comment.author)["name"],
+                "username": comment.author.username,
+                "avatar_url": _user_payload(comment.author)["avatar_url"],
+                "text": comment.text,
+                "created_at": comment.created_at.isoformat(),
+            }
+            for comment in post.comments.select_related("author").all()
+        ],
         "event": _event_payload(post.event, user) if hasattr(post, "event") else None,
     }
 
@@ -457,9 +472,31 @@ def toggle_post_like(request, post_id):
 @require_POST
 def toggle_post_repost(request, post_id):
     post = get_object_or_404(Post, id=post_id)
-    repost, created = PostRepost.objects.get_or_create(post=post, user=request.user)
+    note = request.POST.get("note", "").strip()
+    repost, created = PostRepost.objects.get_or_create(
+        post=post,
+        user=request.user,
+        defaults={"note": note},
+    )
     if not created:
-        repost.delete()
+        if note:
+            repost.note = note
+            repost.save(update_fields=["note"])
+        else:
+            repost.delete()
+    return JsonResponse(_post_payload(post, request.user))
+
+
+@login_required
+@require_POST
+def add_post_comment(request, post_id):
+    post = get_object_or_404(Post, id=post_id)
+    text = request.POST.get("text", "").strip()
+    if not text:
+        return _error("Write a comment first.")
+    if len(text) > 2000:
+        return _error("Comments must be 2000 characters or fewer.")
+    PostComment.objects.create(post=post, author=request.user, text=text)
     return JsonResponse(_post_payload(post, request.user))
 
 
