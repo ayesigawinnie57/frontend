@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import {
   CalendarDays,
   Download,
-  Heart,
   Image as ImageIcon,
   MapPin,
   MessageCircle,
   Repeat2,
   Send,
   Share2,
+  ThumbsUp,
   Video,
   X,
 } from "lucide-react";
@@ -392,9 +392,9 @@ export default function PostsPage({ currentUser, onMessage }) {
                 </div>
               </section>}
               <div className="post-actions">
-                <button type="button" className={post.liked ? "active" : ""} onClick={() => toggleLike(post.id)} aria-label={post.liked ? "Unlike post" : "Like post"}><Heart />{post.likes}</button>
+                <button type="button" className={post.liked ? "active" : ""} onClick={() => toggleLike(post.id)} aria-label={post.liked ? "Unlike post" : "Like post"}><ThumbsUp />{post.likes}<span className="post-action-label">{post.likes === 1 ? "Like" : "Likes"}</span></button>
                 <button type="button" className={post.reposted ? "active" : ""} onClick={() => post.reposted ? undoRepost(post.id) : setRepostPost(post)} aria-label={post.reposted ? "Undo repost" : "Repost"}><Repeat2 />{post.reposts}</button>
-                <button type="button" onClick={() => setOpenComments((current) => ({ ...current, [post.id]: !current[post.id] }))} aria-label="Show comments"><MessageCircle />{post.comments?.length || 0}</button>
+                <button type="button" onClick={() => setOpenComments((current) => ({ ...current, [post.id]: !current[post.id] }))} aria-label={openComments[post.id] ? "Hide comments" : "Show comments"} aria-expanded={Boolean(openComments[post.id])}><MessageCircle />{post.comments?.length || 0}<span className="post-action-label">{post.comments?.length === 1 ? "Comment" : "Comments"}</span></button>
                 <button type="button" onClick={() => downloadPost(post)}><Download />Download</button>
                 <button type="button" onClick={() => sharePost(post)}><Share2 />Share</button>
               </div>

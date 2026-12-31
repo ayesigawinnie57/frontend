@@ -207,6 +207,8 @@ button { cursor: pointer; }
 .post-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px; padding-top: 12px; border-top: 1px solid #edf0ef; }
 .post-actions button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 9px; border: 0; border-radius: 9px; background: transparent; color: #667781; cursor: pointer; }
 .post-actions button:hover, .post-actions button.active { background: #e4f4eb; color: #168c61; }
+.post-actions button.active svg { fill: currentColor; }
+.post-action-label { font-size: 12px; font-weight: 600; }
 .post-comments { margin-top: 14px; padding-top: 14px; border-top: 1px solid #edf0ef; }
 .post-comments-list { display: grid; gap: 11px; }
 .post-comment { display: flex; align-items: flex-start; gap: 9px; }
