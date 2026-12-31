@@ -45,6 +45,7 @@ export default function PostsPage({ currentUser, onMessage }) {
   const [publishing, setPublishing] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [notifications, setNotifications] = useState([]);
+  const [postNotifications, setPostNotifications] = useState([]);
   const [openComments, setOpenComments] = useState({});
   const [commentTexts, setCommentTexts] = useState({});
   const [repostPost, setRepostPost] = useState(null);
@@ -66,6 +67,10 @@ export default function PostsPage({ currentUser, onMessage }) {
 
   useEffect(() => {
     loadPosts();
+    apiFetch("/api/post-notifications/")
+      .then(async (response) => response.ok ? response.json() : { notifications: [] })
+      .then((data) => setPostNotifications(data.notifications))
+      .catch(() => setPostNotifications([]));
     apiFetch("/api/event-notifications/")
       .then(async (response) => response.ok ? response.json() : { notifications: [] })
       .then((data) => setNotifications(data.notifications))
@@ -314,6 +319,7 @@ export default function PostsPage({ currentUser, onMessage }) {
     <main className="posts-page">
       <header className="posts-header">
         <div><p className="eyebrow">Your community</p><h1>Posts</h1></div>
+        {postNotifications.length > 0 && <div className="event-notification"><strong>{postNotifications.length}</strong><span>{postNotifications[0].message}</span></div>}
         {notifications.length > 0 && <div className="event-notification"><strong>{notifications.length}</strong><span>{notifications[0].message}</span></div>}
       </header>
       <div className="posts-content">
@@ -391,6 +397,10 @@ export default function PostsPage({ currentUser, onMessage }) {
                   {post.event.online_url && <a href={post.event.online_url} target="_blank" rel="noreferrer" onClick={(item) => item.stopPropagation()}>Join online event</a>}
                 </div>
               </section>}
+              {(post.like_summary || post.comment_summary) && <div className="post-social-summary">
+                {post.like_summary && <span><ThumbsUp />{post.like_summary.name}{post.like_summary.others > 0 ? ` and ${post.like_summary.others} others` : ""} liked this</span>}
+                {post.comment_summary && <span>{post.comment_summary.first_name}{post.comment_summary.others > 0 ? ` and ${post.comment_summary.others} others` : ""} commented</span>}
+              </div>}
               <div className="post-actions">
                 <button type="button" className={post.liked ? "active" : ""} onClick={() => toggleLike(post.id)} aria-label={post.liked ? "Unlike post" : "Like post"}><ThumbsUp />{post.likes}<span className="post-action-label">{post.likes === 1 ? "Like" : "Likes"}</span></button>
                 <button type="button" className={post.reposted ? "active" : ""} onClick={() => post.reposted ? undoRepost(post.id) : setRepostPost(post)} aria-label={post.reposted ? "Undo repost" : "Repost"}><Repeat2 />{post.reposts}</button>

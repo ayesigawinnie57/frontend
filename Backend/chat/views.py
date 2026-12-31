@@ -50,6 +50,7 @@ from .models import (
     Post,
     PostAttachment,
     PostComment,
+    PostNotification,
     PostLike,
     PostRepost,
     Reaction,
@@ -364,6 +365,10 @@ def _preferences(user):
 
 def _post_payload(post, user):
     author = _user_payload(post.author)
+    comments = list(post.comments.select_related("author").all())
+    recent_likes = list(
+        post.likes.select_related("user").order_by("-created_at")[:3]
+    )
     return {
         "id": post.id,
         "author": author["name"],
@@ -397,8 +402,30 @@ def _post_payload(post, user):
                 "text": comment.text,
                 "created_at": comment.created_at.isoformat(),
             }
-            for comment in post.comments.select_related("author").all()
+            for comment in comments
         ],
+        "comment_summary": (
+            {
+                "first_name": comments[-1].author.get_full_name().split()[0]
+                if comments[-1].author.get_full_name()
+                else comments[-1].author.username,
+                "others": max(0, len(comments) - 1),
+            }
+            if comments
+            else None
+        ),
+        "like_summary": (
+            {
+                "name": (
+                    recent_likes[0].user.get_full_name().split()[0]
+                    if recent_likes[0].user.get_full_name()
+                    else recent_likes[0].user.username
+                ),
+                "others": max(0, post.likes.count() - 1),
+            }
+            if recent_likes
+            else None
+        ),
         "event": _event_payload(post.event, user) if hasattr(post, "event") else None,
     }
 
@@ -497,7 +524,37 @@ def add_post_comment(request, post_id):
     if len(text) > 2000:
         return _error("Comments must be 2000 characters or fewer.")
     PostComment.objects.create(post=post, author=request.user, text=text)
+    if post.author_id != request.user.id:
+        actor_name = request.user.get_full_name() or request.user.username
+        PostNotification.objects.create(
+            post=post,
+            recipient=post.author,
+            actor=request.user,
+            kind="comment",
+            message=f"{actor_name} commented on your post",
+        )
     return JsonResponse(_post_payload(post, request.user))
+
+
+@login_required
+@require_GET
+def post_notifications(request):
+    items = PostNotification.objects.filter(recipient=request.user).select_related(
+        "post", "actor"
+    )[:50]
+    return JsonResponse({
+        "notifications": [
+            {
+                "id": item.id,
+                "post_id": item.post_id,
+                "kind": item.kind,
+                "message": item.message,
+                "is_read": item.is_read,
+                "created_at": item.created_at.isoformat(),
+            }
+            for item in items
+        ]
+    })
 
 
 @login_required
