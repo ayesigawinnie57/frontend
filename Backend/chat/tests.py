@@ -5,7 +5,7 @@ import os
 import tempfile
 import zipfile
 from urllib.parse import urlencode
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -17,6 +17,7 @@ from django.conf import settings
 from cloudinary_storage.storage import MediaCloudinaryStorage
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from rest_framework_simplejwt.tokens import AccessToken
 
 from asgi import application
@@ -31,6 +32,7 @@ from .models import (
     Reaction,
     UserPreferences,
 )
+from .consumers import ChatSyncConsumer
 from .storage import CloudinaryMediaStorage
 from .tokens import NonExpiringRefreshToken
 from .views import _bump_conversation_sync
@@ -1031,6 +1033,33 @@ class ChatApiTests(TestCase):
 
 
 class ChatWebSocketTests(TransactionTestCase):
+    def test_redis_timeout_closes_socket_with_retryable_code(self):
+        async def exercise_socket():
+            consumer = ChatSyncConsumer()
+            sent_messages = []
+
+            async def send(message):
+                sent_messages.append(message)
+
+            with patch(
+                "channels.consumer.AsyncConsumer.__call__",
+                new=AsyncMock(side_effect=RedisTimeoutError("temporary timeout")),
+            ):
+                await consumer(
+                    {"type": "websocket", "path": "/ws/chat/"},
+                    receive=None,
+                    send=send,
+                )
+            return sent_messages
+
+        with self.assertLogs("chat.consumers", level="WARNING"):
+            sent_messages = async_to_sync(exercise_socket)()
+
+        self.assertEqual(
+            sent_messages,
+            [{"type": "websocket.close", "code": 1013}],
+        )
+
     def test_password_change_closes_active_sockets(self):
         user = get_user_model().objects.create_user(
             username="socket-user", password="StrongPass123!"

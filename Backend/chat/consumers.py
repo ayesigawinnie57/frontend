@@ -1,3 +1,5 @@
+import logging
+
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.contrib.auth import get_user_model
@@ -6,12 +8,15 @@ from django.db.models import Max
 from django.urls import path
 from django.utils.dateparse import parse_datetime
 from django.utils.timezone import is_aware
+from redis.exceptions import RedisError
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import AccessToken
 from rest_framework_simplejwt.utils import get_md5_hash_password
 
 from .models import Conversation, UserPreferences
+
+logger = logging.getLogger(__name__)
 
 
 def _user_from_token(token):
@@ -85,6 +90,20 @@ def _is_conversation_member(user_id, conversation_id):
 
 
 class ChatSyncConsumer(AsyncJsonWebsocketConsumer):
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        except RedisError as error:
+            logger.warning(
+                "Chat channel layer unavailable; closing socket for retry: %s",
+                error,
+            )
+            if scope["type"] == "websocket":
+                try:
+                    await send({"type": "websocket.close", "code": 1013})
+                except OSError:
+                    logger.debug("Chat socket was already closed after the Redis failure.")
+
     async def connect(self):
         user = self.scope.get("user")
         if not user or not user.is_authenticated:
