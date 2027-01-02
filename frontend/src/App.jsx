@@ -410,6 +410,11 @@ export default function App() {
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [installHint, setInstallHint] = useState(false);
+  const [installReady, setInstallReady] = useState(false);
+  const [installPromptOpen, setInstallPromptOpen] = useState(false);
+  const [installPromptDismissed, setInstallPromptDismissed] = useState(false);
+  const [appInstalled, setAppInstalled] = useState(false);
+  const installDialog = useRef(null);
   const [settingsData, setSettingsData] = useState(null);
   const [lockedMessages, setLockedMessages] = useState([]);
   const [appLocked, setAppLocked] = useState(false);
@@ -440,22 +445,66 @@ export default function App() {
       event.preventDefault();
       setInstallPrompt(event);
     }
-    window.addEventListener("beforeinstallprompt", captureInstallPrompt);
-    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    function markInstalled() {
+      setAppInstalled(true);
+      setInstallPrompt(null);
+      setInstallPromptOpen(false);
+    }
+
+    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent)
+      || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
+    setAppInstalled(Boolean(isStandalone));
     setInstallHint(isIos && !isStandalone);
-    return () => window.removeEventListener("beforeinstallprompt", captureInstallPrompt);
+    window.addEventListener("beforeinstallprompt", captureInstallPrompt);
+    window.addEventListener("appinstalled", markInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", captureInstallPrompt);
+      window.removeEventListener("appinstalled", markInstalled);
+    };
   }, []);
+
+  useEffect(() => {
+    setInstallReady(false);
+    setInstallPromptOpen(false);
+    setInstallPromptDismissed(false);
+    if (!currentUser?.username || appInstalled) return undefined;
+    const timer = window.setTimeout(() => setInstallReady(true), 60_000);
+    return () => window.clearTimeout(timer);
+  }, [currentUser?.username, appInstalled]);
+
+  useEffect(() => {
+    if (installReady && !installPromptDismissed && !appInstalled && (installPrompt || installHint)) {
+      setInstallPromptOpen(true);
+    }
+  }, [installReady, installPrompt, installHint, installPromptDismissed, appInstalled]);
+
+  useEffect(() => {
+    const dialog = installDialog.current;
+    if (!dialog) return;
+    if (installPromptOpen && !dialog.open) dialog.showModal();
+    else if (!installPromptOpen && dialog.open) dialog.close();
+  }, [installPromptOpen]);
 
   async function installApp() {
     if (installPrompt) {
-      installPrompt.prompt();
-      await installPrompt.userChoice;
-      setInstallPrompt(null);
+      const promptEvent = installPrompt;
+      try {
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        setInstallPromptOpen(false);
+        if (choice.outcome === "dismissed") setInstallPromptDismissed(true);
+      } catch (error) {
+        console.error("Could not open the app install prompt.", error);
+        setInstallPromptOpen(false);
+        notify("Could not start the install prompt. Please try again.");
+      } finally {
+        setInstallPrompt(null);
+      }
       return;
     }
     if (installHint) {
-      notify("On iPhone or iPad, tap Share, then Add to Home Screen.");
+      setInstallPromptOpen(true);
     }
   }
   const visibleMessages = chatSearchQuery.trim()
@@ -1864,7 +1913,7 @@ export default function App() {
           <button className="rail-button rail-new" onClick={openNewChat} aria-label="New chat" title="New chat"><Plus aria-hidden="true" /></button>
           <button className={`rail-button ${page === "posts" ? "active" : ""}`} onClick={() => setPage("posts")} aria-label="Posts" title="Posts"><Rss aria-hidden="true" /></button>
           <button className={`rail-button ${page === "settings" ? "active" : ""}`} onClick={openSettings} aria-label="Settings" title="Settings"><Settings aria-hidden="true" /></button>
-          {(installPrompt || installHint) && <button className="rail-button" onClick={installApp} aria-label="Download CrushChat" title="Download app"><Download aria-hidden="true" /></button>}
+          {(installPrompt || installHint) && <button className="rail-button" onClick={installApp} aria-label="Install CrushChat" title="Install app"><Download aria-hidden="true" /></button>}
           <span className="rail-spacer" />
           <button className="rail-avatar" type="button" onClick={openProfile} aria-label="Open profile" title="Open profile">
             {currentUser.avatar_url && <img src={apiUrl(currentUser.avatar_url)} alt="" />}
@@ -1884,6 +1933,7 @@ export default function App() {
                 <button role="menuitem" onClick={openSettings}><Settings aria-hidden="true" />Settings</button>
                 <button role="menuitem" onClick={markAllRead}><CheckCheck aria-hidden="true" />Mark all read</button>
                 <button role="menuitem" onClick={lockApp}><LockKeyhole aria-hidden="true" />Lock app</button>
+                {(installPrompt || installHint) && <button role="menuitem" onClick={() => { setMenuOpen(false); installApp(); }}><Download aria-hidden="true" />Install app</button>}
               </div>}
             </div>
           </div>
@@ -1900,7 +1950,7 @@ export default function App() {
           </nav>
           <div className="sidebar-bottom">
             <div className="sidebar-note"><span className="note-spark"><Sparkles aria-hidden="true" /></span><span>Little moments make<br />the best conversations.</span></div>
-            {(installPrompt || installHint) && <button className="install-app-button" type="button" onClick={installApp}><Download aria-hidden="true" />Download app</button>}
+            {(installPrompt || installHint) && <button className="install-app-button" type="button" onClick={installApp}><Download aria-hidden="true" />Install app</button>}
             <button className="logout-button" type="button" onClick={signOut}><LogOut aria-hidden="true" />Sign out</button>
           </div>
         </aside>
@@ -2157,6 +2207,30 @@ export default function App() {
           <div className="people-list group-people-list">{people.length ? people.map((person) => <label className="group-person" key={person.id}><input type="checkbox" name="members" value={person.username} /><span className="avatar person-avatar">{person.initials}</span><span className="person-info"><strong>{person.name}</strong><span>@{person.username}</span></span></label>) : <div className="people-empty">Create another account first to add group members.</div>}</div>
           <button className="primary-button group-submit" type="submit">Create group <ArrowRight aria-hidden="true" /></button>
         </form>
+      </dialog>
+      <dialog className="modal install-app-modal" ref={installDialog} onClose={() => {
+        setInstallPromptOpen(false);
+        setInstallPromptDismissed(true);
+      }}>
+        <form method="dialog" className="modal-close-row"><button className="icon-button" aria-label="Close install prompt"><X aria-hidden="true" /></button></form>
+        <div className="modal-icon"><Download aria-hidden="true" /></div>
+        <p className="eyebrow">CrushChat, wherever you are</p>
+        <h2>Make it feel like an app</h2>
+        {installHint ? (
+          <div className="install-app-instructions">
+            <p>Install CrushChat on your iPhone or iPad for a full-screen experience.</p>
+            <ol>
+              <li>Tap the <strong>Share</strong> button in Safari.</li>
+              <li>Choose <strong>Add to Home Screen</strong>, then tap <strong>Add</strong>.</li>
+            </ol>
+          </div>
+        ) : (
+          <>
+            <p className="modal-copy">Add CrushChat to your home screen for a full-screen app experience and quicker access to your chats.</p>
+            {installPrompt && <button className="primary-button install-app-action" type="button" onClick={installApp}><Download aria-hidden="true" />Install CrushChat</button>}
+          </>
+        )}
+        <form method="dialog"><button className="secondary-button install-app-later" type="submit">Maybe later</button></form>
       </dialog>
       {viewOnceViewer && <div className="view-once-backdrop" onContextMenu={(event) => event.preventDefault()} onDragStart={(event) => event.preventDefault()}>
         <section className="view-once-panel" role="dialog" aria-modal="true" aria-labelledby="view-once-title">

@@ -345,6 +345,13 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
 .modal .eyebrow { margin-bottom: 7px; font-size: 8px; }
 .modal h2 { margin: 0; font: 700 22px "Manrope", sans-serif; letter-spacing: -.7px; }
 .modal-copy { margin: 7px 0 17px; color: #9995a1; font-size: 11px; line-height: 1.6; }
+.install-app-modal { padding-bottom: max(25px, env(safe-area-inset-bottom)); }
+.install-app-modal h2 { max-width: 290px; }
+.install-app-instructions p { margin: 8px 0 13px; color: #77727f; font-size: 12px; line-height: 1.6; }
+.install-app-instructions ol { margin: 0 0 16px; padding-left: 20px; color: #77727f; font-size: 12px; line-height: 1.8; }
+.install-app-instructions strong { color: #45414e; }
+.install-app-action { width: 100%; margin-bottom: 8px; }
+.install-app-later { margin-top: 8px; }
 .modal-search { height: 42px; }
 .people-list { max-height: 250px; overflow-y: auto; margin: 9px 0 13px; }
 .person-option { display: flex; width: 100%; align-items: center; gap: 10px; padding: 9px 7px; border: 0; border-radius: 10px; background: #fff; text-align: left; }
@@ -533,6 +540,10 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
   .welcome-state h1 { font-size: 32px; }
   .modal { width: min(420px, calc(100vw - 24px)); padding: 25px 21px; }
   .toast { right: 12px; bottom: 12px; }
+}
+
+@media (display-mode: standalone) and (max-width: 760px) {
+  .app-shell { padding-top: env(safe-area-inset-top); }
 }
 
 @media (max-width: 420px) {

@@ -188,10 +188,12 @@ def pwa_manifest(request):
     return JsonResponse({
         "name": "CrushChat",
         "short_name": "CrushChat",
+        "id": "/",
         "description": "Your people, closer.",
         "start_url": "/",
         "scope": "/",
         "display": "standalone",
+        "display_override": ["standalone", "minimal-ui"],
         "orientation": "portrait-primary",
         "background_color": "#f8f7f4",
         "theme_color": "#16a66a",
@@ -200,13 +202,13 @@ def pwa_manifest(request):
                 "src": "/static/chat/icons/icon-192.png",
                 "sizes": "192x192",
                 "type": "image/png",
-                "purpose": "any",
+                "purpose": "any maskable",
             },
             {
                 "src": "/static/chat/icons/icon-512.png",
                 "sizes": "512x512",
                 "type": "image/png",
-                "purpose": "any",
+                "purpose": "any maskable",
             },
             {
                 "src": "/static/chat/icons/icon.svg",
