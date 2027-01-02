@@ -574,6 +574,13 @@ kbd { padding: 2px 4px; border: 1px solid #efedf0; border-radius: 4px; backgroun
 .settings-icon { display: grid; width: 38px; height: 38px; flex: 0 0 38px; place-items: center; border-radius: 13px; background: #e8f4ec; color: #168c61; font-size: 18px; }
 .settings-card-heading h2 { margin: 0 0 4px; font: 700 15px "Manrope", sans-serif; }
 .settings-card-heading p { margin: 0; color: #718078; font-size: 11px; }
+.app-pin-heading { display: flex; align-items: center; gap: 10px; margin: 4px 0 6px; color: #267c52; }
+.app-pin-heading > svg { width: 18px; height: 18px; }
+.app-pin-heading > div { display: flex; flex-direction: column; gap: 3px; }
+.app-pin-heading strong { color: #34434a; font-size: 12px; }
+.app-pin-heading small, .app-pin-note { color: #718078; font-size: 10px; line-height: 1.5; }
+.app-pin-note { margin: 0 0 12px; }
+.app-pin-form { margin-bottom: 22px; }
 .settings-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 15px; }
 .settings-field { display: flex; min-width: 0; flex-direction: column; gap: 6px; color: #54645d; font-size: 10px; font-weight: 700; }
 .settings-field input, .settings-inline input { width: 100%; min-width: 0; height: 40px; padding: 0 11px; border: 1px solid #e3e8e5; border-radius: 9px; outline: 0; background: #fff; color: #29373c; font-size: 12px; }

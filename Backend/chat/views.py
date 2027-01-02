@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 from django.contrib.auth import login
 from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth import get_user_model, update_session_auth_hash
+from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import AuthenticationForm, SetPasswordForm, UserCreationForm
 from django.contrib.auth.views import LoginView
 from django.core.exceptions import ValidationError
@@ -31,8 +31,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from rest_framework.exceptions import ValidationError as RestValidationError
 from rest_framework_simplejwt.exceptions import TokenError
-from rest_framework_simplejwt.serializers import TokenRefreshSerializer
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from redis.exceptions import RedisError
 
 from .models import (
@@ -56,6 +55,7 @@ from .models import (
     Reaction,
     UserPreferences,
 )
+from .tokens import NonExpiringRefreshToken, NonExpiringTokenRefreshSerializer
 
 
 MAX_UPLOAD_SIZE = 25 * 1024 * 1024
@@ -283,7 +283,7 @@ def _json_body(request):
 
 
 def _token_response(user, status=200):
-    refresh = RefreshToken.for_user(user)
+    refresh = NonExpiringRefreshToken.for_user(user)
     return JsonResponse(
         {
             "access": str(refresh.access_token),
@@ -333,7 +333,7 @@ def api_refresh(request):
     data = _json_body(request)
     if data is None or not isinstance(data.get("refresh"), str):
         return _error("A refresh token is required.", 400)
-    serializer = TokenRefreshSerializer(data={"refresh": data["refresh"]})
+    serializer = NonExpiringTokenRefreshSerializer(data={"refresh": data["refresh"]})
     try:
         serializer.is_valid(raise_exception=True)
     except (RestValidationError, TokenError):
@@ -347,10 +347,26 @@ def api_logout(request):
     data = _json_body(request)
     if data and isinstance(data.get("refresh"), str):
         try:
-            RefreshToken(data["refresh"]).blacklist()
+            NonExpiringRefreshToken(data["refresh"]).blacklist()
         except TokenError:
             return JsonResponse({"logged_out": True})
     return JsonResponse({"logged_out": True})
+
+
+def _close_user_sockets(user_id):
+    channel_layer = get_channel_layer()
+    if channel_layer is None:
+        return
+    try:
+        async_to_sync(channel_layer.group_send)(
+            f"chat.user.{user_id}", {"type": "auth.revoked"}
+        )
+    except (RedisError, OSError, RuntimeError) as error:
+        logger.warning(
+            "Could not close active chat sockets after password change for user %s: %s",
+            user_id,
+            error,
+        )
 
 
 def _error(message, status=400):
@@ -1646,8 +1662,12 @@ def change_password(request):
         return _error(" ".join(
             error for errors in form.errors.values() for error in errors
         ))
-    user = form.save()
-    update_session_auth_hash(request, user)
+    with transaction.atomic():
+        user = form.save()
+        for token in OutstandingToken.objects.filter(user=user).iterator():
+            BlacklistedToken.objects.get_or_create(token=token)
+        logout(request)
+        transaction.on_commit(lambda: _close_user_sockets(user.pk))
     return JsonResponse({"updated": True})
 
 

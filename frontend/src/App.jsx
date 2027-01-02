@@ -65,6 +65,7 @@ import {
   saveOutgoingMessage,
 } from "./storage/chatDatabase.js";
 import { ChatSocket } from "./realtime/chatSocket.js";
+import { clearAppPin, hasAppPin, setAppPin, verifyAppPin } from "./appLock.js";
 
 const EmojiPicker = lazy(() => import("emoji-picker-react"));
 const REACTIONS = ["❤️", "👍", "😂", "😮", "✨"];
@@ -327,8 +328,8 @@ function isImageOnlyMessage(message) {
   );
 }
 
-function AppLockScreen({ onUnlock, onSignOut }) {
-  const [password, setPassword] = useState("");
+function AppLockScreen({ onUnlock, onSignOut, onResetPin, pinConfigured }) {
+  const [credential, setCredential] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -337,12 +338,21 @@ function AppLockScreen({ onUnlock, onSignOut }) {
     setBusy(true);
     setError("");
     try {
-      await onUnlock(password);
-      setPassword("");
+      await onUnlock(credential);
+      setCredential("");
     } catch (unlockError) {
       setError(unlockError.message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function resetPin() {
+    setError("");
+    try {
+      await onResetPin();
+    } catch (resetError) {
+      setError(resetError.message);
     }
   }
 
@@ -352,13 +362,25 @@ function AppLockScreen({ onUnlock, onSignOut }) {
         <div className="auth-art" aria-hidden="true"><LockKeyhole /><Sparkles /></div>
         <p className="eyebrow">Your conversations are protected</p>
         <h1>CrushChat is<br /><em>locked.</em></h1>
-        <p className="auth-copy">Enter your account password to continue.</p>
+        <p className="auth-copy">{pinConfigured ? "Enter your six-digit app PIN to continue." : "Enter your account password to continue."}</p>
         <form className="auth-form" onSubmit={submit}>
-          <label className="field-label" htmlFor="unlock-password">Account password</label>
-          <input id="unlock-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required autoFocus />
+          <label className="field-label" htmlFor="unlock-credential">{pinConfigured ? "App PIN" : "Account password"}</label>
+          <input
+            id="unlock-credential"
+            type="password"
+            inputMode={pinConfigured ? "numeric" : undefined}
+            autoComplete={pinConfigured ? "one-time-code" : "current-password"}
+            maxLength={pinConfigured ? 6 : undefined}
+            pattern={pinConfigured ? "[0-9]{6}" : undefined}
+            value={credential}
+            onChange={(event) => setCredential(event.target.value)}
+            required
+            autoFocus
+          />
           {error && <p className="form-errors" role="alert">{error}</p>}
           <button className="primary-button auth-submit" type="submit" disabled={busy}>Unlock app <ArrowRight aria-hidden="true" /></button>
         </form>
+        {pinConfigured && <button className="logout-button lock-signout" type="button" onClick={resetPin}>Forgot PIN? Sign out and reset it</button>}
         <button className="logout-button lock-signout" type="button" onClick={onSignOut}><LogOut aria-hidden="true" />Sign out instead</button>
       </section>
     </main>
@@ -418,6 +440,7 @@ export default function App() {
   const [settingsData, setSettingsData] = useState(null);
   const [lockedMessages, setLockedMessages] = useState([]);
   const [appLocked, setAppLocked] = useState(false);
+  const [appPinConfigured, setAppPinConfigured] = useState(false);
   const newChatDialog = useRef(null);
   const groupDialog = useRef(null);
   const menuRef = useRef(null);
@@ -439,6 +462,19 @@ export default function App() {
   const file = files[0] || null;
   const viewOnceEligible = files.length === 1
     && VIEW_ONCE_MEDIA_TYPES.has(files[0].type);
+
+  useEffect(() => {
+    if (!currentUser?.id) {
+      setAppPinConfigured(false);
+      return;
+    }
+    try {
+      setAppPinConfigured(hasAppPin(currentUser.id));
+    } catch (error) {
+      setAppPinConfigured(false);
+      notify(error.message);
+    }
+  }, [currentUser?.id]);
 
   useEffect(() => {
     function captureInstallPrompt(event) {
@@ -684,7 +720,7 @@ export default function App() {
       .then(async (session) => {
         serverResolved = true;
         if (cancelled) return;
-        const locked = session.locked || localStorage.getItem("crushchat:locked") === "true";
+        const locked = localStorage.getItem("crushchat:locked") === "true";
         setCurrentUser(session.user);
         setAppLocked(locked);
         setSessionLoaded(true);
@@ -763,6 +799,12 @@ export default function App() {
     } finally {
       clearAuthState();
     }
+  }
+
+  async function resetAppPin() {
+    clearAppPin(currentUser.id);
+    setAppPinConfigured(false);
+    await signOut();
   }
 
   function clearAuthState() {
@@ -1513,8 +1555,12 @@ export default function App() {
 
   async function lockApp() {
     setMenuOpen(false);
+    if (!appPinConfigured) {
+      await openSettings();
+      notify("Set an app PIN in Security settings before locking CrushChat.");
+      return;
+    }
     try {
-      await request("/api/app/lock/", { method: "POST" });
       localStorage.setItem("crushchat:locked", "true");
       setAppLocked(true);
     } catch (error) {
@@ -1522,15 +1568,31 @@ export default function App() {
     }
   }
 
-  async function unlockApp(password) {
-    await request("/api/app/unlock/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password }),
-    });
+  async function unlockApp(credential) {
+    if (appPinConfigured) {
+      if (!(await verifyAppPin(currentUser.id, credential))) {
+        throw new Error("That app PIN is incorrect.");
+      }
+    } else {
+      await request("/api/app/unlock/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: credential }),
+      });
+    }
     localStorage.removeItem("crushchat:locked");
     setAppLocked(false);
-    await loadAppData();
+    try {
+      if (navigator.onLine) await loadAppData();
+      else await hydrateCachedAppData(currentUser, true);
+    } catch (error) {
+      notify(`Could not refresh chat data: ${error.message}`);
+    }
+  }
+
+  async function saveAppPin({ pin, currentPin }) {
+    await setAppPin(currentUser.id, pin, currentPin);
+    setAppPinConfigured(true);
   }
 
   async function changeUsername(data) {
@@ -1552,6 +1614,9 @@ export default function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
+    clearAuthState();
+    setAuthMode("login");
+    setAuthError("Password changed. Sign in again with your new password.");
   }
 
   async function closeAccount(password) {
@@ -1900,7 +1965,7 @@ export default function App() {
   }
 
   if (appLocked) {
-    return <AppLockScreen onUnlock={unlockApp} onSignOut={signOut} />;
+    return <AppLockScreen onUnlock={unlockApp} onSignOut={signOut} onResetPin={resetAppPin} pinConfigured={appPinConfigured} />;
   }
 
   return (
@@ -1974,6 +2039,8 @@ export default function App() {
               onUpdateSettings={updateSettings}
               onChangeUsername={changeUsername}
               onChangePassword={changePassword}
+              appPinSet={appPinConfigured}
+              onSaveAppPin={saveAppPin}
               onCloseAccount={closeAccount}
               onDeleteAccount={deleteAccount}
             />

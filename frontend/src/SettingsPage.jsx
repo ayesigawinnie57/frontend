@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Copy,
   Eye,
+  LockKeyhole,
   ShieldCheck,
   TriangleAlert,
   UserPlus,
@@ -16,6 +17,8 @@ export default function SettingsPage({
   onUpdateSettings,
   onChangeUsername,
   onChangePassword,
+  appPinSet,
+  onSaveAppPin,
   onCloseAccount,
   onDeleteAccount,
 }) {
@@ -25,6 +28,10 @@ export default function SettingsPage({
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [currentAppPin, setCurrentAppPin] = useState("");
+  const [newAppPin, setNewAppPin] = useState("");
+  const [confirmAppPin, setConfirmAppPin] = useState("");
+  const [appPinConfigured, setAppPinConfigured] = useState(appPinSet);
   const [closePassword, setClosePassword] = useState("");
   const [deletePassword, setDeletePassword] = useState("");
   const [confirmUsername, setConfirmUsername] = useState("");
@@ -38,6 +45,10 @@ export default function SettingsPage({
     setEmail(settings.profile.email || "");
     setUsername(settings.profile.username);
   }, [settings.profile.name, settings.profile.email, settings.profile.username]);
+
+  useEffect(() => {
+    setAppPinConfigured(appPinSet);
+  }, [appPinSet]);
 
   async function run(action, successMessage) {
     setBusy(true);
@@ -78,6 +89,24 @@ export default function SettingsPage({
       setNewPassword("");
       setConfirmPassword("");
     }, "Password changed.");
+  }
+
+  async function saveAppPin(event) {
+    event.preventDefault();
+    if (newAppPin !== confirmAppPin) {
+      setFeedback("The new PINs do not match.");
+      return;
+    }
+    await run(async () => {
+      await onSaveAppPin({
+        pin: newAppPin,
+        currentPin: appPinConfigured ? currentAppPin : "",
+      });
+      setAppPinConfigured(true);
+      setCurrentAppPin("");
+      setNewAppPin("");
+      setConfirmAppPin("");
+    }, appPinConfigured ? "App PIN changed on this device." : "App PIN set on this device.");
   }
 
   async function closeAccount(event) {
@@ -137,6 +166,14 @@ export default function SettingsPage({
 
         <section className="settings-card">
           <div className="settings-card-heading"><span className="settings-icon"><ShieldCheck aria-hidden="true" /></span><div><h2>Security</h2><p>Keep your account protected.</p></div></div>
+          <div className="app-pin-heading"><LockKeyhole aria-hidden="true" /><div><strong>App lock PIN</strong><small>{appPinConfigured ? "A PIN is set for this device." : "Set a PIN before using Lock app."}</small></div></div>
+          <p className="app-pin-note">Your six-digit PIN is stored on this device as a salted verifier. It protects the app screen only; it does not replace your account password or secure a browser session someone has already accessed.</p>
+          <form className="settings-form app-pin-form" onSubmit={saveAppPin}>
+            {appPinConfigured && <label className="settings-field"><span>Current app PIN</span><input type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength="6" value={currentAppPin} onChange={(event) => setCurrentAppPin(event.target.value)} autoComplete="off" required /></label>}
+            <label className="settings-field"><span>New six-digit PIN</span><input type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength="6" value={newAppPin} onChange={(event) => setNewAppPin(event.target.value)} autoComplete="new-password" required /></label>
+            <label className="settings-field"><span>Confirm new PIN</span><input type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength="6" value={confirmAppPin} onChange={(event) => setConfirmAppPin(event.target.value)} autoComplete="new-password" required /></label>
+            <button className="settings-secondary" type="submit" disabled={busy}>{appPinConfigured ? "Change app PIN" : "Set app PIN"}</button>
+          </form>
           <form className="settings-form" onSubmit={savePassword}>
             <label className="settings-field"><span>Current password</span><input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" required /></label>
             <label className="settings-field"><span>New password</span><input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" required /></label>

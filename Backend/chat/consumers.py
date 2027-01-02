@@ -7,19 +7,29 @@ from django.urls import path
 from django.utils.dateparse import parse_datetime
 from django.utils.timezone import is_aware
 from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import AccessToken
+from rest_framework_simplejwt.utils import get_md5_hash_password
 
 from .models import Conversation, UserPreferences
 
 
 def _user_from_token(token):
     try:
-        user_id = AccessToken(token)["user_id"]
+        access_token = AccessToken(token)
+        user_id = access_token["user_id"]
     except (TokenError, KeyError):
         return AnonymousUser()
     user = get_user_model()._default_manager.filter(
         pk=user_id, is_active=True
     ).first()
+    token_password_hash = access_token.get(api_settings.REVOKE_TOKEN_CLAIM)
+    if (
+        user
+        and token_password_hash
+        and token_password_hash != get_md5_hash_password(user.password)
+    ):
+        return AnonymousUser()
     if user and UserPreferences.objects.filter(user=user, is_closed=True).exists():
         return AnonymousUser()
     return user or AnonymousUser()
@@ -91,6 +101,9 @@ class ChatSyncConsumer(AsyncJsonWebsocketConsumer):
             await self.channel_layer.group_discard(
                 self.group_name, self.channel_name
             )
+
+    async def auth_revoked(self, event):
+        await self.close(code=4401)
 
     async def receive_json(self, content, **kwargs):
         if not isinstance(content, dict) or content.get("type") != "sync":

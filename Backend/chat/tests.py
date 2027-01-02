@@ -32,6 +32,7 @@ from .models import (
     UserPreferences,
 )
 from .storage import CloudinaryMediaStorage
+from .tokens import NonExpiringRefreshToken
 from .views import _bump_conversation_sync
 
 
@@ -136,6 +137,8 @@ class ChatApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Access-Control-Allow-Origin"], origin)
         tokens = response.json()
+        self.assertNotIn("exp", NonExpiringRefreshToken(tokens["refresh"]).payload)
+        self.assertIn("exp", AccessToken(tokens["access"]).payload)
 
         response = client.post(
             "/api/settings/update/",
@@ -156,6 +159,9 @@ class ChatApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         refreshed_tokens = response.json()
         self.assertNotEqual(refreshed_tokens["refresh"], tokens["refresh"])
+        self.assertNotIn(
+            "exp", NonExpiringRefreshToken(refreshed_tokens["refresh"]).payload
+        )
 
         response = client.post(
             "/api/auth/refresh/",
@@ -697,6 +703,36 @@ class ChatApiTests(TestCase):
             )
         )
 
+    def test_password_change_revokes_persistent_refresh_tokens(self):
+        token_response = self.client.post(
+            "/api/auth/login/",
+            data='{"username":"alice","password":"StrongPass123!"}',
+            content_type="application/json",
+        )
+        self.assertEqual(token_response.status_code, 200)
+        refresh = token_response.json()["refresh"]
+        access = token_response.json()["access"]
+
+        response = self.client.post(
+            "/api/settings/password/",
+            data='{"current_password":"StrongPass123!","new_password":"AnotherSecurePass938!","confirm_password":"AnotherSecurePass938!"}',
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+
+        response = self.client.post(
+            "/api/auth/refresh/",
+            data=json.dumps({"refresh": refresh}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 401)
+
+        response = self.client.get(
+            "/api/users/",
+            HTTP_AUTHORIZATION=f"Bearer {access}",
+        )
+        self.assertEqual(response.status_code, 401)
+
     def test_profile_photo_upload_is_saved_and_returned_in_profile_data(self):
         image = SimpleUploadedFile(
             "profile.png",
@@ -995,6 +1031,37 @@ class ChatApiTests(TestCase):
 
 
 class ChatWebSocketTests(TransactionTestCase):
+    def test_password_change_closes_active_sockets(self):
+        user = get_user_model().objects.create_user(
+            username="socket-user", password="StrongPass123!"
+        )
+        token = str(AccessToken.for_user(user))
+        origin = settings.CORS_ALLOWED_ORIGINS[0]
+
+        async def exercise_socket():
+            communicator = WebsocketCommunicator(
+                application,
+                "/ws/chat/",
+                subprotocols=["crushchat", f"bearer.{token}"],
+                headers=[(b"origin", origin.encode())],
+            )
+            connected, _ = await communicator.connect()
+            self.assertTrue(connected)
+
+            response = await sync_to_async(Client().post, thread_sensitive=True)(
+                "/api/settings/password/",
+                data='{"current_password":"StrongPass123!","new_password":"AnotherSecurePass938!","confirm_password":"AnotherSecurePass938!"}',
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
+            self.assertEqual(response.status_code, 200)
+
+            close_message = await communicator.receive_output(timeout=1)
+            self.assertEqual(close_message["type"], "websocket.close")
+            self.assertEqual(close_message["code"], 4401)
+
+        async_to_sync(exercise_socket)()
+
     def test_authenticated_socket_syncs_and_receives_conversation_updates(self):
         user = get_user_model().objects.create_user(
             username="socket-user", password="StrongPass123!"

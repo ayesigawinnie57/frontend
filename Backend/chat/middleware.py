@@ -2,7 +2,9 @@ from django.contrib.auth import get_user_model, logout
 from django.http import JsonResponse
 from django.middleware.csrf import CsrfViewMiddleware
 from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import AccessToken
+from rest_framework_simplejwt.utils import get_md5_hash_password
 
 from .models import UserPreferences
 
@@ -16,13 +18,21 @@ class BearerTokenAuthenticationMiddleware:
         scheme, separator, token = authorization.partition(" ")
         if separator and scheme.lower() == "bearer" and token:
             try:
-                user_id = AccessToken(token)["user_id"]
+                access_token = AccessToken(token)
+                user_id = access_token["user_id"]
             except (TokenError, KeyError):
                 pass
             else:
                 user = get_user_model()._default_manager.filter(
                     pk=user_id, is_active=True
                 ).first()
+                token_password_hash = access_token.get(api_settings.REVOKE_TOKEN_CLAIM)
+                if (
+                    user
+                    and token_password_hash
+                    and token_password_hash != get_md5_hash_password(user.password)
+                ):
+                    user = None
                 if user:
                     request.user = user
                     request.bearer_token_authenticated = True
